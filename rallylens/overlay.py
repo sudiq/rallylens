@@ -35,6 +35,28 @@ def draw_skeleton(frame, row, min_vis=0.4):
             cv2.circle(frame, pts[k], 5, DOT, -1, cv2.LINE_AA)
 
 
+TRAIL = (60, 200, 255)   # warm yellow-orange, distinct from the white skeleton
+BALL = (40, 40, 240)     # red dot on the current ball position
+
+
+def draw_track(frame, segments, i, trail=22):
+    """Ball trajectory: a fading trail of recent positions plus a dot at the
+    latest one. segments: [{"f0", "f1", "points": [(frame, x, y), ...]}].
+    Only the segment covering frame i is drawn, so separate flights are
+    never joined by a straight line across the court."""
+    seg = next((s for s in segments if s["f0"] <= i <= s["f1"]), None)
+    if seg is None:
+        return
+    pts = [(x, y) for f, x, y in seg["points"] if f <= i and i - f <= trail * 2][-trail:]
+    for k, (a, b) in enumerate(zip(pts, pts[1:])):
+        fade = (k + 1) / len(pts)
+        col = tuple(int(c * fade) for c in TRAIL)
+        cv2.line(frame, (int(a[0]), int(a[1])), (int(b[0]), int(b[1])), col, 3, cv2.LINE_AA)
+    if pts:
+        cv2.circle(frame, (int(pts[-1][0]), int(pts[-1][1])), 7, BALL, -1, cv2.LINE_AA)
+        cv2.circle(frame, (int(pts[-1][0]), int(pts[-1][1])), 9, (255, 255, 255), 2, cv2.LINE_AA)
+
+
 def draw_panel(frame, stroke_count):
     h, w = frame.shape[:2]
     # brand chip, top left
@@ -100,7 +122,8 @@ def detect_strokes(landmarks, fps, camera_shifts=None, frame_size=None):
     return out
 
 
-def render_overlay_video(input_path, output_path, landmarks=None, camera_shifts=None, progress=None):
+def render_overlay_video(input_path, output_path, landmarks=None, camera_shifts=None,
+                         ball=False, progress=None):
     from .pose import extract_pose
     from .camera import camera_motion
 
@@ -108,11 +131,21 @@ def render_overlay_video(input_path, output_path, landmarks=None, camera_shifts=
     fps = cap.get(cv2.CAP_PROP_FPS)
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     if landmarks is None:
         landmarks, fps = extract_pose(input_path)
     if camera_shifts is None:
         camera_shifts = camera_motion(input_path)
     strokes = set(detect_strokes(landmarks, fps, camera_shifts, frame_size=(w, h)))
+
+    track_segments = []
+    if ball:
+        from .ball import ball_candidates
+        from .track import track_rally
+        cands = ball_candidates(input_path, shifts=camera_shifts)
+        # stroke frames seed the flight windows; clip ends close the first/last
+        seeds = sorted({0, n_frames - 1} | strokes)
+        track_segments = track_rally(cands, seeds)
 
     vw = cv2.VideoWriter(output_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
     count, i = 0, 0
@@ -124,6 +157,8 @@ def render_overlay_video(input_path, output_path, landmarks=None, camera_shifts=
             count += 1
         if i < len(landmarks) and not np.isnan(landmarks[i, 0, 0]):
             draw_skeleton(frame, landmarks[i])
+        if ball and track_segments:
+            draw_track(frame, track_segments, i)
         draw_panel(frame, count)
         vw.write(frame)
         if progress and i % 100 == 0:
@@ -131,4 +166,5 @@ def render_overlay_video(input_path, output_path, landmarks=None, camera_shifts=
         i += 1
     cap.release()
     vw.release()
-    return {"frames": i, "strokes": sorted(strokes), "fps": fps}
+    return {"frames": i, "strokes": sorted(strokes), "fps": fps,
+            "ball_points": sum(len(s["points"]) for s in track_segments)}
