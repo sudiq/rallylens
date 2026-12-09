@@ -42,13 +42,23 @@ def wrist_speed(xy, fps):
     return np.hypot(v[:, 0], v[:, 1])
 
 
+def _sliding_max(x, w):
+    from numpy.lib.stride_tricks import sliding_window_view
+    pad = w // 2
+    xp = np.pad(x, pad, mode="edge")
+    return sliding_window_view(xp, w).max(axis=1)
+
+
 def find_strokes(speed, fps, min_speed=MIN_SPEED, peak_frac=PEAK_FRAC,
-                 refractory_s=REFRACTORY_S, valid_mask=None, support_s=0.2):
+                 refractory_s=REFRACTORY_S, valid_mask=None, support_s=0.2,
+                 window_s=None):
     """Frame indices of stroke peaks in a wrist-speed series.
 
-    valid_mask (optional): True where the measurement is trustworthy (e.g.
-    camera not moving). A peak is rejected when any frame within support_s
-    around it is untrustworthy.
+    The threshold adapts to the fastest movement within window_s around each
+    frame, so one very fast motion in a clip does not raise the bar for the
+    rest of it. valid_mask (optional): True where the measurement is
+    trustworthy (e.g. camera not moving). A peak is rejected when any frame
+    within support_s around it is untrustworthy.
     """
     n = len(speed)
     if n == 0:
@@ -56,14 +66,20 @@ def find_strokes(speed, fps, min_speed=MIN_SPEED, peak_frac=PEAK_FRAC,
     if valid_mask is None:
         valid_mask = np.ones(n, bool)
     sup = max(1, int(support_s * fps))
-    thr = max(min_speed, peak_frac * float(speed[valid_mask].max() if valid_mask.any() else speed.max()))
+    if window_s is None:
+        base = float(speed[valid_mask].max() if valid_mask.any() else speed.max())
+        thr_curve = np.full(n, max(min_speed, peak_frac * base))
+    else:
+        win = max(3, int(window_s * fps) | 1)
+        local = _sliding_max(np.where(valid_mask, speed, 0.0), win)
+        thr_curve = np.maximum(min_speed, peak_frac * local)
     refr = int(refractory_s * fps)
     peaks, suppressed = [], np.zeros(n, bool)
     for i in np.argsort(-speed):
         if suppressed[i]:
             continue
-        if speed[i] < thr:
-            break
+        if speed[i] < thr_curve[i]:
+            continue
         lo, hi = max(0, i - 3), min(n, i + 4)
         if speed[i] < speed[lo:hi].max() - 1e-9:
             continue
