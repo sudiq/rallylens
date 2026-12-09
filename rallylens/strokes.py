@@ -1,0 +1,63 @@
+"""Stroke counting from a player's wrist trajectory.
+
+A groundstroke shows as a sharp peak in wrist speed. Slower hand movements
+(picking up a ball, adjusting grip) stay under the peak threshold. The
+threshold adapts to the fastest movement in the window so it follows the
+player, not an absolute number: thr = max(MIN_SPEED, PEAK_FRAC * max speed).
+"""
+import numpy as np
+
+LEFT_WRIST, RIGHT_WRIST = 15, 16
+MIN_SPEED = 0.6      # normalised-frame units per second; below this is never a stroke
+PEAK_FRAC = 0.7      # a stroke peaks at >= this fraction of the fastest movement
+REFRACTORY_S = 0.8   # two strokes cannot be closer than this
+MIN_VIS = 0.25       # wrist visibility needed to trust a position
+
+
+def wrist_series(landmarks):
+    """Per-frame wrist xy (normalised), picking the better-visible wrist per frame.
+
+    Gaps and low-visibility frames are interpolated; result is smoothed.
+    Returns (xy (n,2), valid (n,) bool).
+    """
+    lw, rw = landmarks[:, LEFT_WRIST, :], landmarks[:, RIGHT_WRIST, :]
+    w = np.where((rw[:, 3] >= lw[:, 3])[:, None], rw, lw)
+    xy, vis = w[:, :2].astype(np.float64), w[:, 3]
+    valid = (vis > MIN_VIS) & ~np.isnan(xy).any(axis=1)
+    n = len(xy)
+    idx = np.arange(n)
+    for c in range(2):
+        m = valid
+        if m.sum() >= 2:
+            xy[~m, c] = np.interp(idx[~m], idx[m], xy[m, c])
+    k = 5
+    pad = np.pad(xy, ((k // 2, k // 2), (0, 0)), mode="edge")
+    xy = np.stack([pad[:, c] for c in range(2)], axis=1)
+    xy = np.apply_along_axis(lambda a: np.convolve(a, np.ones(k) / k, "valid"), 0, xy)
+    return xy, valid
+
+
+def wrist_speed(xy, fps):
+    v = np.gradient(xy, axis=0) * fps
+    return np.hypot(v[:, 0], v[:, 1])
+
+
+def find_strokes(speed, fps, min_speed=MIN_SPEED, peak_frac=PEAK_FRAC, refractory_s=REFRACTORY_S):
+    """Frame indices of stroke peaks in a wrist-speed series."""
+    n = len(speed)
+    if n == 0:
+        return []
+    thr = max(min_speed, peak_frac * float(speed.max()))
+    refr = int(refractory_s * fps)
+    peaks, suppressed = [], np.zeros(n, bool)
+    for i in np.argsort(-speed):
+        if suppressed[i]:
+            continue
+        if speed[i] < thr:
+            break
+        lo, hi = max(0, i - 3), min(n, i + 4)
+        if speed[i] < speed[lo:hi].max() - 1e-9:
+            continue
+        peaks.append(int(i))
+        suppressed[max(0, i - refr):min(n, i + refr + 1)] = True
+    return sorted(peaks)
