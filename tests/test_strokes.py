@@ -56,3 +56,15 @@ def test_wrist_speed_units():
     xy = np.stack([np.linspace(0, 0.6, n), np.zeros(n)], axis=1)  # 0.6 u over 2 s = 0.3 u/s
     speed = wrist_speed(xy, fps)
     assert abs(np.median(speed) - 0.3) < 0.05
+
+
+def test_hip_center_interpolates():
+    from rallylens.strokes import hip_center
+    lm = np.full((10, 33, 4), np.nan, dtype=np.float32)
+    for i in range(10):
+        lm[i, 23] = (0.5 + i * 0.01, 0.6, 0.0, 0.9)
+        lm[i, 24] = (0.52 + i * 0.01, 0.6, 0.0, 0.9)
+    lm[5, 23] = lm[5, 24] = (np.nan, np.nan, np.nan, np.nan)
+    hip = hip_center(lm)
+    assert hip.shape == (10, 2)
+    assert abs(hip[5, 0] - (0.51 + 5 * 0.01)) < 0.02

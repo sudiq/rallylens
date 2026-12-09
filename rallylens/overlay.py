@@ -49,9 +49,60 @@ def draw_panel(frame, stroke_count):
     cv2.putText(frame, str(stroke_count), (28, h - 18), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (255, 255, 255), 3, cv2.LINE_AA)
 
 
-def render_overlay_video(input_path, output_path, landmarks=None, progress=None):
+def detect_strokes(landmarks, fps, camera_shifts=None, frame_size=None):
+    """Groundstroke + overhead stroke frames for a clip.
+
+    With camera_shifts (per-frame global translation in pixels) the wrist
+    speed is computed in stabilised coordinates, so a panning or tracking
+    camera does not fake or hide a swing. Frames around scene cuts are
+    excluded from both detectors.
+    """
+    from .strokes import wrist_series, wrist_speed, find_strokes, hip_center
+    from .overhead import find_overhead_strokes
+    from .camera import cut_frames, stabilize_xy
+
+    xy, _ = wrist_series(landmarks)
+    n = len(xy)
+    valid = np.ones(n, bool)
+    if camera_shifts is not None and frame_size is not None:
+        cuts = cut_frames(camera_shifts)
+        xy = stabilize_xy(xy, frame_size, camera_shifts)
+        speed = wrist_speed(xy, fps) / max(frame_size)  # back to normalised-ish units
+        hip = stabilize_xy(hip_center(landmarks), frame_size, camera_shifts)
+        hip_spd = wrist_speed(hip, fps) / max(frame_size)
+        for c in np.where(cuts)[0]:
+            speed[max(0, c - 2):min(n, c + 3)] = 0.0
+            valid[max(0, c - 1):min(n, c + 2)] = False
+    else:
+        speed = wrist_speed(xy, fps)
+        hip_spd = wrist_speed(hip_center(landmarks), fps)
+
+    def real_person(p):
+        # A true swing happens on a coherent skeleton: the hips stay slow.
+        # A fast-moving hip centre means the detector teleported onto
+        # background clutter, or the player left the frame.
+        lo, hi = max(0, p - 4), min(n, p + 5)
+        return hip_spd[lo:hi].max() < 0.9
+
+    ground = [p for p in find_strokes(speed, fps, valid_mask=valid, support_s=0.15)
+              if real_person(p)]
+    overhead = find_overhead_strokes(landmarks, fps)
+    sup = max(1, int(0.15 * fps))
+    overhead = [p for p in overhead
+                if valid[max(0, p - sup):min(n, p + sup + 1)].all() and real_person(p)]
+    # merge, keeping refractory between the two detectors
+    merged = sorted(set(ground) | set(overhead))
+    out, last = [], -10 ** 9
+    for p in merged:
+        if p - last >= 0.5 * fps:
+            out.append(p)
+            last = p
+    return out
+
+
+def render_overlay_video(input_path, output_path, landmarks=None, camera_shifts=None, progress=None):
     from .pose import extract_pose
-    from .strokes import wrist_series, wrist_speed, find_strokes
+    from .camera import camera_motion
 
     cap = cv2.VideoCapture(input_path)
     fps = cap.get(cv2.CAP_PROP_FPS)
@@ -59,9 +110,9 @@ def render_overlay_video(input_path, output_path, landmarks=None, progress=None)
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     if landmarks is None:
         landmarks, fps = extract_pose(input_path)
-    xy, _ = wrist_series(landmarks)
-    speed = wrist_speed(xy, fps)
-    strokes = set(find_strokes(speed, fps))
+    if camera_shifts is None:
+        camera_shifts = camera_motion(input_path)
+    strokes = set(detect_strokes(landmarks, fps, camera_shifts, frame_size=(w, h)))
 
     vw = cv2.VideoWriter(output_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
     count, i = 0, 0

@@ -42,12 +42,21 @@ def wrist_speed(xy, fps):
     return np.hypot(v[:, 0], v[:, 1])
 
 
-def find_strokes(speed, fps, min_speed=MIN_SPEED, peak_frac=PEAK_FRAC, refractory_s=REFRACTORY_S):
-    """Frame indices of stroke peaks in a wrist-speed series."""
+def find_strokes(speed, fps, min_speed=MIN_SPEED, peak_frac=PEAK_FRAC,
+                 refractory_s=REFRACTORY_S, valid_mask=None, support_s=0.2):
+    """Frame indices of stroke peaks in a wrist-speed series.
+
+    valid_mask (optional): True where the measurement is trustworthy (e.g.
+    camera not moving). A peak is rejected when any frame within support_s
+    around it is untrustworthy.
+    """
     n = len(speed)
     if n == 0:
         return []
-    thr = max(min_speed, peak_frac * float(speed.max()))
+    if valid_mask is None:
+        valid_mask = np.ones(n, bool)
+    sup = max(1, int(support_s * fps))
+    thr = max(min_speed, peak_frac * float(speed[valid_mask].max() if valid_mask.any() else speed.max()))
     refr = int(refractory_s * fps)
     peaks, suppressed = [], np.zeros(n, bool)
     for i in np.argsort(-speed):
@@ -58,6 +67,22 @@ def find_strokes(speed, fps, min_speed=MIN_SPEED, peak_frac=PEAK_FRAC, refractor
         lo, hi = max(0, i - 3), min(n, i + 4)
         if speed[i] < speed[lo:hi].max() - 1e-9:
             continue
+        if not valid_mask[max(0, i - sup):min(n, i + sup + 1)].all():
+            continue
         peaks.append(int(i))
         suppressed[max(0, i - refr):min(n, i + refr + 1)] = True
     return sorted(peaks)
+
+
+def hip_center(landmarks):
+    """Hip-centre xy per frame (normalised), gaps interpolated."""
+    hip = np.nanmean(landmarks[:, [23, 24], :2], axis=1)
+    n = len(hip)
+    idx = np.arange(n)
+    for c in range(2):
+        col = hip[:, c].astype(np.float64)
+        m = ~np.isnan(col)
+        if m.sum() >= 2:
+            col[~m] = np.interp(idx[~m], idx[m], col[m])
+        hip[:, c] = col
+    return hip

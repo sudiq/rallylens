@@ -9,7 +9,7 @@ Tennis analytics for a single fixed phone camera: court calibration, shot timing
 | Court calibration (homography from confirmed corners) | works with a manual confirm step |
 | Rally and shot timing from audio | works on the test recordings |
 | Near-player pose (MediaPipe, CPU) | works on the near player, far player too small |
-| Stroke counting from wrist speed | works on the first test clip: 3/3 strokes, two slow movements (ball pickup) rejected; more validation needed |
+| Stroke counting from wrist speed, camera stabilisation, hip-coherence gate | on 10 highlight clips: 12 correct, 3 false positives, about 9 missed (serves and slow defensive shots are the gaps). Precision good, recall needs work |
 | Ball tracking | in progress, see `docs/FINDINGS.md` for measured results and dead ends |
 | Forehand / backhand | not reliable yet |
 
@@ -18,7 +18,9 @@ Tennis analytics for a single fixed phone camera: court calibration, shot timing
 - `rallylens/calibrate.py`: fit a court homography from clicked or confirmed image points and project court lines.
 - `rallylens/track.py`: strike-seeded beam-search ball tracker over per-frame candidate detections.
 - `rallylens/pose.py`: MediaPipe Pose wrapper, per-frame landmarks for the visible player.
-- `rallylens/strokes.py`: stroke counting from the wrist-speed series (adaptive threshold, refractory window).
+- `rallylens/strokes.py`: stroke counting from the wrist-speed series (adaptive threshold, refractory window, hip-coherence gate).
+- `rallylens/camera.py`: global camera-motion estimate (phase correlation) and stabilisation.
+- `rallylens/overhead.py`: serve/smash detection from a fast downward wrist drop above the shoulders.
 - `rallylens/overlay.py` + `scripts/render_overlay.py`: render a skeleton + stroke-count overlay video at source resolution.
 - `docs/FINDINGS.md`: what was tried, with measured numbers.
 
