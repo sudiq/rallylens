@@ -8,10 +8,22 @@ player, not an absolute number: thr = max(MIN_SPEED, PEAK_FRAC * max speed).
 import numpy as np
 
 LEFT_WRIST, RIGHT_WRIST = 15, 16
-MIN_SPEED = 0.6      # normalised-frame units per second; below this is never a stroke
+MIN_SPEED = 3.0      # torso-lengths per second; below this is never a stroke.
+                     # Torso units are body-scale invariant: the same swing reads
+                     # the same speed whether the player is near or far.
 PEAK_FRAC = 0.7      # a stroke peaks at >= this fraction of the fastest movement
 REFRACTORY_S = 0.8   # two strokes cannot be closer than this
 MIN_VIS = 0.25       # wrist visibility needed to trust a position
+
+
+def torso_length(landmarks):
+    """Median shoulder-to-hip distance in the units of the input coords
+    (normalised 0..1 or pixels). The scale ruler for speed thresholds."""
+    sh = (landmarks[:, 11, :2] + landmarks[:, 12, :2]) / 2
+    hp = (landmarks[:, 23, :2] + landmarks[:, 24, :2]) / 2
+    d = np.linalg.norm(sh - hp, axis=1)
+    d = d[~np.isnan(d)]
+    return float(np.median(d)) if len(d) else np.nan
 
 
 def wrist_series(landmarks):

@@ -8,8 +8,8 @@ import numpy as np
 
 LEFT_WRIST, RIGHT_WRIST = 15, 16
 LEFT_SHOULDER, RIGHT_SHOULDER = 11, 12
-MIN_DROP_SPEED = 0.8   # normalised units per second, downward
-ABOVE_MARGIN = 0.03    # wrist must be this far above the shoulder line
+MIN_DROP_SPEED = 6.0   # torso-lengths per second, downward
+ABOVE_MARGIN = 0.25    # wrist must be this many torso lengths above the shoulder line
 REFRACTORY_S = 0.8
 
 
@@ -31,7 +31,13 @@ def find_overhead_strokes(landmarks, fps, min_drop_speed=MIN_DROP_SPEED,
 
     lwx, _ = series(lw); rwx, _ = series(rw)
     lsx, _ = series(ls); rsx, _ = series(rs)
-    shoulder_y = (lsx[:, 1] + rsx[:, 1]) / 2
+    # body-scale invariance: express heights in torso lengths
+    from .strokes import torso_length
+    torso = torso_length(landmarks)
+    if np.isnan(torso) or torso <= 0:
+        return []
+    lwx = lwx / torso; rwx = rwx / torso
+    shoulder_y = (lsx[:, 1] + rsx[:, 1]) / 2 / torso
 
     candidates = []
     for wxy in (lwx, rwx):

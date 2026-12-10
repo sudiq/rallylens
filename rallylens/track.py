@@ -61,10 +61,10 @@ def filter_flights(points, max_gap=4, min_speed=14.0):
     return keep
 
 
-def track_rally(cands, strike_frames):
+def track_rally(cands, strike_frames, min_speed=14.0):
     out = []
     for a, b in zip(strike_frames, strike_frames[1:]):
         if b - a >= 4:
-            pts = filter_flights(track_window(cands, a, b))
+            pts = filter_flights(track_window(cands, a, b), min_speed=min_speed)
             out.append({"f0": a, "f1": b, "points": pts})
     return out

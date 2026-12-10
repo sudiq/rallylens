@@ -3,7 +3,7 @@ import numpy as np
 from rallylens.strokes import find_strokes, wrist_speed, wrist_series
 
 
-def _speed_signal(fps, n, peaks, peak_height=2.0, width=4.0, noise=0.05):
+def _speed_signal(fps, n, peaks, peak_height=8.0, width=4.0, noise=0.2):
     t = np.arange(n) / fps
     s = np.full(n, noise)
     for p in peaks:
@@ -23,8 +23,8 @@ def test_find_strokes_counts_peaks():
 
 def test_find_strokes_rejects_slow_motion():
     fps = 30.0
-    speed = _speed_signal(fps, 400, [100, 250], peak_height=2.0)
-    speed[200] = 0.4  # ball-pickup speed, well under the adaptive threshold
+    speed = _speed_signal(fps, 400, [100, 250], peak_height=8.0)
+    speed[200] = 1.5  # ball-pickup speed, well under the adaptive threshold
     found = find_strokes(speed, fps)
     assert len(found) == 2
     assert all(abs(f - 200) > 10 for f in found)

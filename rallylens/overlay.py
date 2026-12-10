@@ -79,32 +79,33 @@ def detect_strokes(landmarks, fps, camera_shifts=None, frame_size=None):
     camera does not fake or hide a swing. Frames around scene cuts are
     excluded from both detectors.
     """
-    from .strokes import wrist_series, wrist_speed, find_strokes, hip_center
+    from .strokes import wrist_series, wrist_speed, find_strokes, hip_center, torso_length
     from .overhead import find_overhead_strokes
     from .camera import cut_frames, stabilize_xy
 
     xy, _ = wrist_series(landmarks)
     n = len(xy)
     valid = np.ones(n, bool)
+    torso = torso_length(landmarks)  # normalised units; body-scale ruler
     if camera_shifts is not None and frame_size is not None:
         cuts = cut_frames(camera_shifts)
         xy = stabilize_xy(xy, frame_size, camera_shifts)
-        speed = wrist_speed(xy, fps) / max(frame_size)  # back to normalised-ish units
+        speed = wrist_speed(xy, fps) / (torso * max(frame_size))  # torso lengths/s
         hip = stabilize_xy(hip_center(landmarks), frame_size, camera_shifts)
-        hip_spd = wrist_speed(hip, fps) / max(frame_size)
+        hip_spd = wrist_speed(hip, fps) / (torso * max(frame_size))
         for c in np.where(cuts)[0]:
             speed[max(0, c - 2):min(n, c + 3)] = 0.0
             valid[max(0, c - 1):min(n, c + 2)] = False
     else:
-        speed = wrist_speed(xy, fps)
-        hip_spd = wrist_speed(hip_center(landmarks), fps)
+        speed = wrist_speed(xy, fps) / torso
+        hip_spd = wrist_speed(hip_center(landmarks), fps) / torso
 
     def real_person(p):
         # A true swing happens on a coherent skeleton: the hips stay slow.
         # A fast-moving hip centre means the detector teleported onto
         # background clutter, or the player left the frame.
         lo, hi = max(0, p - 4), min(n, p + 5)
-        return hip_spd[lo:hi].max() < 0.9
+        return hip_spd[lo:hi].max() < 8.0  # torso lengths/s
 
     ground = [p for p in find_strokes(speed, fps, valid_mask=valid, support_s=0.15)
               if real_person(p)]
@@ -142,10 +143,14 @@ def render_overlay_video(input_path, output_path, landmarks=None, camera_shifts=
     if ball:
         from .ball import ball_candidates
         from .track import track_rally
+        from .strokes import torso_length
         cands = ball_candidates(input_path, shifts=camera_shifts)
         # stroke frames seed the flight windows; clip ends close the first/last
         seeds = sorted({0, n_frames - 1} | strokes)
-        track_segments = track_rally(cands, seeds)
+        # flight filter in px/frame, from a body-scale floor of 2 torso lengths/s
+        torso_px = torso_length(landmarks) * max(w, h)
+        min_speed_px = 2.0 * torso_px / fps if torso_px == torso_px else 14.0
+        track_segments = track_rally(cands, seeds, min_speed=min_speed_px)
 
     vw = cv2.VideoWriter(output_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
     count, i = 0, 0
