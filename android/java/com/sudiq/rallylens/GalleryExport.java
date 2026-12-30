@@ -44,6 +44,13 @@ public final class GalleryExport {
             while ((n = in.read(buf)) > 0) {
                 out.write(buf, 0, n);
             }
+        } catch (IOException | RuntimeException e) {
+            // A half-copied entry would sit invisible in the gallery forever.
+            try {
+                cr.delete(uri, null, null);
+            } catch (RuntimeException ignored) {
+            }
+            throw e;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentValues done = new ContentValues();
