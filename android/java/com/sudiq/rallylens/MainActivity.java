@@ -5,7 +5,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -20,6 +23,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.MediaController;
 import android.widget.ProgressBar;
@@ -55,6 +59,8 @@ public class MainActivity extends Activity {
     private Button recordButton;
     private Button importButton;
     private Button saveAllButton;
+    private TextView summaryView;
+    private View previewHolder;
 
     private Camera2Recorder recorder;
     private File currentRecording;
@@ -76,24 +82,72 @@ public class MainActivity extends Activity {
                 + "The app listens for ball strikes and cuts each rally out.");
     }
 
+    // Palette: dark court at night, one accent for the thing to press.
+    private static final int BG = 0xFF0E1116;
+    private static final int CARD = 0xFF171C23;
+    private static final int TEXT = 0xFFF2F5F7;
+    private static final int MUTED = 0xFF8A94A0;
+    private static final int ACCENT = 0xFFC6FF00;
+
     private View buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.WHITE);
+        root.setBackgroundColor(BG);
+        root.setPadding(dp(20), dp(18), dp(20), dp(12));
 
-        FrameLayout previewHolder = new FrameLayout(this);
-        previewHolder.setBackgroundColor(Color.BLACK);
+        TextView title = new TextView(this);
+        title.setText("RallyLens");
+        title.setTextSize(30f);
+        title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
+        title.setTextColor(ACCENT);
+        root.addView(title);
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Record a match, or pick one you already have. "
+                + "The rallies are cut out on the phone.");
+        subtitle.setTextSize(13f);
+        subtitle.setTextColor(MUTED);
+        subtitle.setPadding(0, dp(4), 0, dp(14));
+        root.addView(subtitle);
+
+        FrameLayout holder = new FrameLayout(this);
+        holder.setBackgroundColor(Color.BLACK);
         previewView = new TextureView(this);
-        previewHolder.addView(previewView, new FrameLayout.LayoutParams(
+        holder.addView(previewView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        previewView.setVisibility(View.GONE);
-        root.addView(previewHolder, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+        holder.setVisibility(View.GONE);
+        previewHolder = holder;
+        root.addView(holder, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(200)));
+
+        recordButton = new Button(this);
+        recordButton.setText("Record");
+        recordButton.setTextSize(18f);
+        recordButton.setTextColor(Color.BLACK);
+        recordButton.setAllCaps(false);
+        recordButton.setBackground(rounded(ACCENT, 14));
+        recordButton.setOnClickListener(v -> onRecordClicked());
+        LinearLayout.LayoutParams recordParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(58));
+        recordParams.topMargin = dp(4);
+        root.addView(recordButton, recordParams);
+
+        importButton = new Button(this);
+        importButton.setText("Pick a video");
+        importButton.setTextSize(16f);
+        importButton.setTextColor(TEXT);
+        importButton.setAllCaps(false);
+        importButton.setBackground(rounded(CARD, 14));
+        importButton.setOnClickListener(v -> pickVideo());
+        LinearLayout.LayoutParams importParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
+        importParams.topMargin = dp(10);
+        root.addView(importButton, importParams);
 
         statusView = new TextView(this);
-        statusView.setPadding(dp(16), dp(12), dp(16), dp(8));
-        statusView.setTextSize(15f);
-        statusView.setTextColor(Color.rgb(30, 30, 30));
+        statusView.setPadding(0, dp(16), 0, dp(6));
+        statusView.setTextSize(14f);
+        statusView.setTextColor(MUTED);
         root.addView(statusView);
 
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -102,40 +156,48 @@ public class MainActivity extends Activity {
         root.addView(progressBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(6)));
 
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setOrientation(LinearLayout.HORIZONTAL);
-        buttons.setPadding(dp(12), dp(10), dp(12), dp(6));
+        LinearLayout summaryRow = new LinearLayout(this);
+        summaryRow.setOrientation(LinearLayout.HORIZONTAL);
+        summaryRow.setPadding(0, dp(14), 0, dp(6));
 
-        recordButton = new Button(this);
-        recordButton.setText("Record");
-        recordButton.setOnClickListener(v -> onRecordClicked());
-        buttons.addView(recordButton, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        importButton = new Button(this);
-        importButton.setText("Pick a video");
-        importButton.setOnClickListener(v -> pickVideo());
-        buttons.addView(importButton, new LinearLayout.LayoutParams(0,
+        summaryView = new TextView(this);
+        summaryView.setTextSize(15f);
+        summaryView.setTextColor(TEXT);
+        summaryView.setTypeface(summaryView.getTypeface(), android.graphics.Typeface.BOLD);
+        summaryView.setSingleLine(true);
+        summaryView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        summaryRow.addView(summaryView, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         saveAllButton = new Button(this);
-        saveAllButton.setText("Save clips");
-        saveAllButton.setEnabled(false);
+        saveAllButton.setText("Save all");
+        saveAllButton.setTextSize(13f);
+        saveAllButton.setAllCaps(false);
+        saveAllButton.setTextColor(ACCENT);
+        saveAllButton.setBackgroundColor(Color.TRANSPARENT);
+        saveAllButton.setVisibility(View.GONE);
         saveAllButton.setOnClickListener(v -> saveAllToGallery());
-        buttons.addView(saveAllButton, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        summaryRow.addView(saveAllButton);
 
-        root.addView(buttons);
+        root.addView(summaryRow);
 
         ScrollView scroll = new ScrollView(this);
         clipList = new LinearLayout(this);
         clipList.setOrientation(LinearLayout.VERTICAL);
-        clipList.setPadding(dp(8), dp(4), dp(8), dp(24));
+        clipList.setPadding(0, 0, 0, dp(24));
+        scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(clipList);
         root.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         return root;
+    }
+
+    private GradientDrawable rounded(int colour, int radiusDp) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(colour);
+        shape.setCornerRadius(dp(radiusDp));
+        return shape;
     }
 
     private int dp(int value) {
@@ -205,7 +267,7 @@ public class MainActivity extends Activity {
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         currentRecording = new File(workDir, "match-" + stamp() + ".mp4");
-        previewView.setVisibility(View.VISIBLE);
+        previewHolder.setVisibility(View.VISIBLE);
         statusView.setText("Opening the camera…");
         recorder = new Camera2Recorder(this, previewView, new Camera2Recorder.Listener() {
             @Override
@@ -216,7 +278,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onError(String message) {
-                previewView.setVisibility(View.GONE);
+                previewHolder.setVisibility(View.GONE);
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 recordButton.setText("Record");
                 recorder = null;
@@ -234,7 +296,7 @@ public class MainActivity extends Activity {
             recorder.stop();
             recorder = null;
         }
-        previewView.setVisibility(View.GONE);
+        previewHolder.setVisibility(View.GONE);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         recordButton.setText("Record");
         if (currentRecording == null || !currentRecording.exists() || currentRecording.length() == 0) {
@@ -393,43 +455,110 @@ public class MainActivity extends Activity {
         rallies.clear();
         rallies.addAll(found);
 
-        int minutes = (int) (durationS / 60);
-        String summary = String.format(Locale.UK,
-                "%d rallies from %d strikes in %dm %02ds. Tap a rally to watch it.",
-                made.size(), strikeCount, minutes, (int) (durationS % 60));
-        statusView.setText(summary);
-        saveAllButton.setEnabled(!made.isEmpty());
+        int longestHits = 0;
+        double longestS = 0;
+        for (StrikeDetector.Rally r : found) {
+            longestHits = Math.max(longestHits, r.strikes);
+            longestS = Math.max(longestS, r.lengthS());
+        }
+        summaryView.setText(made.isEmpty()
+                ? "No rallies found"
+                : made.size() + (made.size() == 1 ? " rally" : " rallies")
+                        + "  ·  " + strikeCount + " hits");
+        saveAllButton.setVisibility(made.isEmpty() ? View.GONE : View.VISIBLE);
+        statusView.setText(String.format(Locale.UK,
+                "%d min of video  ·  longest rally %d hits  ·  counts include bounces",
+                Math.max(1, Math.round(durationS / 60.0)), longestHits));
 
         clipList.removeAllViews();
         for (int i = 0; i < made.size(); i++) {
             final File clip = made.get(i);
             final StrikeDetector.Rally rally = rallies.get(i);
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setPadding(dp(8), dp(10), dp(8), dp(10));
-
-            TextView label = new TextView(this);
-            label.setText(String.format(Locale.UK, "Rally %d  ·  %s–%s  ·  %d hits",
-                    i + 1, clock(rally.startS), clock(rally.endS), rally.strikes));
-            label.setTextSize(15f);
-            label.setTextColor(Color.rgb(20, 20, 20));
-            row.addView(label, new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            Button play = new Button(this);
-            play.setText("Play");
-            play.setOnClickListener(v -> playClip(clip));
-            row.addView(play);
-
-            clipList.addView(row);
+            clipList.addView(clipCard(i + 1, clip, rally));
         }
         if (made.isEmpty()) {
             TextView empty = new TextView(this);
             empty.setText("No rallies found. Recording needs the ball strikes to be audible: "
                     + "put the phone near the court, and check it was not muted.");
-            empty.setPadding(dp(8), dp(16), dp(8), dp(8));
+            empty.setTextColor(MUTED);
+            empty.setPadding(dp(4), dp(16), dp(4), dp(8));
             clipList.addView(empty);
         }
+    }
+
+    /** One rally: a frame from the clip, the numbers, and a play button. */
+    private View clipCard(int number, File clip, StrikeDetector.Rally rally) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setBackground(rounded(CARD, 14));
+        card.setPadding(dp(10), dp(10), dp(10), dp(10));
+        card.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView thumb = new ImageView(this);
+        thumb.setBackgroundColor(0xFF0A0D11);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        LinearLayout.LayoutParams thumbParams = new LinearLayout.LayoutParams(dp(88), dp(50));
+        thumbParams.rightMargin = dp(12);
+        card.addView(thumb, thumbParams);
+        loadThumbnail(clip, thumb);
+
+        LinearLayout text = new LinearLayout(this);
+        text.setOrientation(LinearLayout.VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("Rally " + number);
+        title.setTextSize(16f);
+        title.setTextColor(TEXT);
+        title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
+        text.addView(title);
+        TextView detail = new TextView(this);
+        detail.setText(String.format(Locale.UK, "%s – %s  ·  %d hits",
+                clock(rally.startS), clock(rally.endS), rally.strikes));
+        detail.setTextSize(13f);
+        detail.setTextColor(MUTED);
+        detail.setSingleLine(true);
+        detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        text.addView(detail);
+        card.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button play = new Button(this);
+        play.setText("▶");
+        play.setTextSize(20f);
+        play.setPadding(dp(8), 0, dp(4), 0);
+        play.setMinWidth(0);
+        play.setMinimumWidth(0);
+        play.setTextColor(ACCENT);
+        play.setBackgroundColor(Color.TRANSPARENT);
+        play.setOnClickListener(v -> playClip(clip));
+        card.addView(play);
+
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardParams.bottomMargin = dp(8);
+        card.setLayoutParams(cardParams);
+        return card;
+    }
+
+    /** A frame from the clip as its thumbnail, decoded off the UI thread. */
+    private void loadThumbnail(final File clip, final ImageView view) {
+        new Thread(() -> {
+            Bitmap frame = null;
+            MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+            try {
+                retriever.setDataSource(clip.getAbsolutePath());
+                frame = retriever.getFrameAtTime(500_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            } catch (RuntimeException ignored) {
+                // no frame: the card just shows the placeholder
+            } finally {
+                try {
+                    retriever.release();
+                } catch (RuntimeException | java.io.IOException ignored) {
+                }
+            }
+            if (frame != null) {
+                final Bitmap bitmap = frame;
+                ui.post(() -> view.setImageBitmap(bitmap));
+            }
+        }).start();
     }
 
     private void playClip(File clip) {
@@ -480,7 +609,8 @@ public class MainActivity extends Activity {
         clips.clear();
         rallies.clear();
         clipList.removeAllViews();
-        saveAllButton.setEnabled(false);
+        summaryView.setText("");
+        saveAllButton.setVisibility(View.GONE);
     }
 
     private void finishWith(String message) {
