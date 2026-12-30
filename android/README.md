@@ -42,6 +42,10 @@ Pure-JVM tests for the detector, no device needed:
         test/java/com/sudiq/rallylens/StrikeDetectorTest.java
     java -cp /tmp/t com.sudiq.rallylens.StrikeDetectorTest
 
+`test/robolectric/run.sh` starts the whole app on a Robolectric JVM (no device):
+four checks covering startup, the UI, the document picker and the results
+screen. All four pass on this build.
+
 `FieldTest` runs the same detector over a real recording's audio
 (`ffmpeg -i match.mp4 -vn -ac 1 -ar 16000 -f f32le match.f32`) and can drop
 known strikes into real background noise to measure recall.
@@ -54,6 +58,6 @@ known strikes into real background noise to measure recall.
   the odd shout are fine.
 - Ball tracking, pose and stroke type are not in this build: they are still the
   research code in the repo root.
-- No on-device test has been run yet. It compiles, signs and installs cleanly and
-  the detector is tested off-device; the camera path and the clip cutting need a
-  run on the phone.
+- No on-device test has been run yet. The app starts cleanly under Robolectric
+  and the detector is tested off-device, but the camera path, the recorder and
+  the clip cutting need a run on the phone.
