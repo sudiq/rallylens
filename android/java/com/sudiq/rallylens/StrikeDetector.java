@@ -31,10 +31,15 @@ public final class StrikeDetector {
         public float recentWindowS = 0.10f;
         /** Ignore anything quieter than this outright (silent or muted mic). */
         public float floorDb = -60f;
-        /** Two strikes cannot be closer than this. */
-        public float refractoryS = 0.12f;
+        /** Two strikes cannot be closer than this. Real hits are 0.4 s apart at
+         *  the fastest, so anything tighter is a bounce or noise. */
+        public float refractoryS = 0.25f;
         /** Max gap between hits inside one rally; longer than this ends it. */
         public float rallyGapS = 6f;
+        /** No clip is longer than this; longer runs are split at their widest gaps. */
+        public float maxRallyS = 30f;
+        /** A split never makes a piece shorter than this. */
+        public float minSplitS = 5f;
         /** A rally needs at least this many hits (serve + return = 2). */
         public int minStrikesPerRally = 2;
         /** Clip starts this long before the first hit (catches the toss). */
@@ -134,32 +139,63 @@ public final class StrikeDetector {
             return out;
         }
         double frameS = frameMs / 1000.0;
-        List<double[]> runs = new ArrayList<>();
-        double runStart = strikeFrames[0] * frameS;
-        double runLast = runStart;
-        int count = 1;
-        for (int i = 1; i < strikeFrames.length; i++) {
-            double t = strikeFrames[i] * frameS;
-            if (t - runLast <= c.rallyGapS) {
-                runLast = t;
-                count++;
-            } else {
-                runs.add(new double[]{runStart, runLast, count});
-                runStart = t;
-                runLast = t;
-                count = 1;
-            }
+        List<Double> times = new ArrayList<>(strikeFrames.length);
+        for (int f : strikeFrames) {
+            times.add(f * frameS);
         }
-        runs.add(new double[]{runStart, runLast, count});
 
+        // 1. A gap longer than rallyGapS ends a run.
+        List<List<Double>> runs = new ArrayList<>();
+        List<Double> run = new ArrayList<>();
+        for (double t : times) {
+            if (!run.isEmpty() && t - run.get(run.size() - 1) > c.rallyGapS) {
+                runs.add(run);
+                run = new ArrayList<>();
+            }
+            run.add(t);
+        }
+        if (!run.isEmpty()) {
+            runs.add(run);
+        }
+
+        // 2. A run can still be far too long: on real recordings commentary,
+        //    crowd and bounces fill the gaps between points, so the whole match
+        //    arrives as one run. Split it at its widest internal gaps.
+        List<List<Double>> points = new ArrayList<>();
+        for (List<Double> r : runs) {
+            List<Double> rest = r;
+            while (rest.size() >= c.minStrikesPerRally
+                    && rest.get(rest.size() - 1) - rest.get(0) > c.maxRallyS) {
+                int best = -1;
+                double bestGap = -1;
+                for (int i = 1; i < rest.size(); i++) {
+                    double gap = rest.get(i) - rest.get(i - 1);
+                    double at = rest.get(i - 1) - rest.get(0);
+                    if (at >= c.minSplitS && at <= c.maxRallyS && gap > bestGap) {
+                        bestGap = gap;
+                        best = i;
+                    }
+                }
+                if (best < 0) {
+                    break;
+                }
+                points.add(new ArrayList<>(rest.subList(0, best)));
+                rest = new ArrayList<>(rest.subList(best, rest.size()));
+            }
+            points.add(rest);
+        }
+
+        // 3. Turn each point into clip bounds.
         double prevEnd = -1;
-        for (double[] run : runs) {
-            int hits = (int) run[2];
+        for (List<Double> p : points) {
+            int hits = p.size();
             if (hits < c.minStrikesPerRally) {
                 continue;
             }
-            double start = Math.max(0, run[0] - c.padBeforeS);
-            double end = run[1] + c.padAfterS;
+            double first = p.get(0);
+            double last = p.get(hits - 1);
+            double start = Math.max(0, first - c.padBeforeS);
+            double end = last + c.padAfterS;
             if (durationS > 0) {
                 end = Math.min(durationS, end);
             }
@@ -169,7 +205,7 @@ public final class StrikeDetector {
             if (end - start < c.minClipS) {
                 continue;
             }
-            out.add(new Rally(start, end, hits, run[0], run[1]));
+            out.add(new Rally(start, end, hits, first, last));
             prevEnd = end;
         }
         return out;
