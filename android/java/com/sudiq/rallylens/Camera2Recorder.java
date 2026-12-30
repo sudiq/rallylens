@@ -157,14 +157,16 @@ public final class Camera2Recorder {
         public void onDisconnected(CameraDevice camera) {
             camera.close();
             device = null;
-            fail("Camera disconnected");
+            finishRecordingQuietly();
+            fail("Camera disconnected. The recording up to that point is kept.");
         }
 
         @Override
         public void onError(CameraDevice camera, int error) {
             camera.close();
             device = null;
-            fail("Camera error " + error);
+            finishRecordingQuietly();
+            fail("Camera error " + error + ". The recording up to that point is kept.");
         }
     };
 
@@ -287,6 +289,19 @@ public final class Camera2Recorder {
             thread.quitSafely();
             thread = null;
         }
+    }
+
+    /** Stops a live recorder so the MP4 is finalised instead of left dangling. */
+    private void finishRecordingQuietly() {
+        if (recorder != null && recording) {
+            try {
+                recorder.stop();
+            } catch (RuntimeException ignored) {
+                // nothing captured: the file is empty and will be ignored
+            }
+        }
+        recording = false;
+        releaseRecorder();
     }
 
     private void releaseRecorder() {
