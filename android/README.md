@@ -31,7 +31,12 @@ Needs a JDK 17 and an SDK with `platforms/android-34` and `build-tools/34.0.0`.
 ## Install
 
 Sideload the APK (Files app on the phone, or `adb install -r build/RallyLens.apk`).
-minSdk 26, targetSdk 34, signed with a local debug key.
+minSdk 26, targetSdk 34, signed with a debug key.
+
+That key is `rallylens-debug.jks.b64` in this folder, decoded at build time, so
+every build carries the same signature and a new APK installs straight over the
+last one. A fresh key per build would force an uninstall, and uninstalling
+deletes the app's recordings and clips.
 
 ## Tests
 
