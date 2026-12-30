@@ -8,7 +8,7 @@ and the results screen drawing a rally row.
 It does **not** touch the camera, the recorder or the clip cutter: those need a
 real device.
 
-    ./run.sh
+    bash run.sh
 
 Needs JDK 17, Maven (on `PATH`, or set `MVN=/path/to/mvn`), and an SDK with `platforms/android-34`. The script resolves
 Robolectric into `$WORK` (default `/tmp/rallylens-robolectric`), builds the APK
@@ -19,4 +19,6 @@ first so it tests the same classes that ship, then runs four checks:
 3. tapping Record without permissions asks instead of crashing;
 4. the results screen draws "Rally 1 ... 6 hits" and enables Save clips.
 
-All four pass on the 30 Dec 2026 build.
+All four pass on the 30 Dec 2026 build. (`run.sh` arrives without the
+executable bit because it was committed through the web editor; `bash run.sh`
+works regardless.)
