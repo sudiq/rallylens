@@ -64,14 +64,19 @@ echo "[6/8] zipalign"
 "$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
 
 echo "[7/8] signing key"
-if [ ! -f build/rallylens.jks ]; then
-    keytool -genkeypair -keystore build/rallylens.jks -storepass rallylens -keypass rallylens \
+# One key for every build, so a new APK installs OVER the last one. A fresh key
+# per build would force an uninstall, which deletes the app's recordings.
+KEYSTORE=build/rallylens-debug.jks
+if [ -f rallylens-debug.jks.b64 ]; then
+    base64 -d rallylens-debug.jks.b64 > "$KEYSTORE"
+elif [ ! -f "$KEYSTORE" ]; then
+    keytool -genkeypair -keystore "$KEYSTORE" -storepass rallylens -keypass rallylens \
         -alias rallylens -keyalg RSA -keysize 2048 -validity 10000 \
         -dname "CN=RallyLens, OU=Sad, O=Sadiq, L=London, C=GB" >/dev/null 2>&1
 fi
 
 echo "[8/8] sign"
-"$BT/apksigner" sign --ks build/rallylens.jks --ks-pass pass:rallylens --key-pass pass:rallylens \
+"$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:rallylens --key-pass pass:rallylens \
     --min-sdk-version 26 --out build/RallyLens.apk build/aligned.apk
 "$BT/apksigner" verify --print-certs build/RallyLens.apk | head -5
 ls -l build/RallyLens.apk
