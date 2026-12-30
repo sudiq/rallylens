@@ -64,19 +64,28 @@ echo "[6/8] zipalign"
 "$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
 
 echo "[7/8] signing key"
-# One key for every build, so a new APK installs OVER the last one. A fresh key
-# per build would force an uninstall, which deletes the app's recordings.
-KEYSTORE=build/rallylens-debug.jks
-if [ -f rallylens-debug.jks.b64 ]; then
-    base64 -d rallylens-debug.jks.b64 > "$KEYSTORE"
+# The signing key lives OUTSIDE this repo on purpose: whoever holds it can sign
+# an APK that installs over Sad's. Default location is the private keystore
+# directory; override with RALLYLENS_KEYSTORE and RALLYLENS_KEYSTORE_PASS_FILE.
+KEYSTORE="${RALLYLENS_KEYSTORE:-/workspace/keystore/rallylens.jks}"
+PASSFILE="${RALLYLENS_KEYSTORE_PASS_FILE:-/workspace/keystore/pass.txt}"
+if [ -f "$KEYSTORE" ] && [ -f "$PASSFILE" ]; then
+    STOREPASS=$(cat "$PASSFILE")
 elif [ ! -f "$KEYSTORE" ]; then
-    keytool -genkeypair -keystore "$KEYSTORE" -storepass rallylens -keypass rallylens \
+    echo "  WARNING: no signing key at $KEYSTORE - generating a throwaway one."
+    echo "  That APK will NOT install over an earlier build. Use the real key."
+    KEYSTORE=build/throwaway.jks
+    STOREPASS=throwaway
+    keytool -genkeypair -keystore "$KEYSTORE" -storepass "$STOREPASS" -keypass "$STOREPASS" \
         -alias rallylens -keyalg RSA -keysize 2048 -validity 10000 \
         -dname "CN=RallyLens, OU=Sad, O=Sadiq, L=London, C=GB" >/dev/null 2>&1
+else
+    echo "  ERROR: keystore found but no password file at $PASSFILE"
+    exit 1
 fi
 
 echo "[8/8] sign"
-"$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:rallylens --key-pass pass:rallylens \
+"$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:$STOREPASS" --key-pass "pass:$STOREPASS" \
     --min-sdk-version 26 --out build/RallyLens.apk build/aligned.apk
 "$BT/apksigner" verify --print-certs build/RallyLens.apk | head -5
 ls -l build/RallyLens.apk
