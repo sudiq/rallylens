@@ -10,11 +10,14 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.StatFs;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -171,6 +174,17 @@ public class MainActivity extends Activity {
                 startRecording();
             } else {
                 statusView.setText("Camera and microphone access are needed to record a match.");
+                new AlertDialog.Builder(this)
+                        .setTitle("Camera and microphone needed")
+                        .setMessage("RallyLens records in the app, so it needs both. "
+                                + "You can grant them in the phone's settings and come back.")
+                        .setPositiveButton("Open settings", (d, w) -> {
+                            Intent settings = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", getPackageName(), null));
+                            startActivity(settings);
+                        })
+                        .setNegativeButton("Not now", null)
+                        .show();
             }
         }
     }
@@ -178,6 +192,18 @@ public class MainActivity extends Activity {
     private void startRecording() {
         //noinspection ResultOfMethodCallIgnored
         workDir.mkdirs();
+        long free = freeBytes();
+        if (free < MIN_FREE_BYTES) {
+            statusView.setText("Not enough free space to record: "
+                    + megabytes(free) + " MB free, need at least 500 MB.");
+            return;
+        }
+        if (free < COMFORTABLE_FREE_BYTES) {
+            long minutes = (long) (free / BYTES_PER_SECOND / 60);
+            toast("Only " + (free / (1024L * 1024 * 1024)) + " GB free: about "
+                    + minutes + " minutes of 1080p");
+        }
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         currentRecording = new File(workDir, "match-" + stamp() + ".mp4");
         previewView.setVisibility(View.VISIBLE);
         statusView.setText("Opening the camera…");
@@ -191,9 +217,13 @@ public class MainActivity extends Activity {
             @Override
             public void onError(String message) {
                 previewView.setVisibility(View.GONE);
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 recordButton.setText("Record");
                 recorder = null;
                 statusView.setText(message);
+                if (currentRecording != null && currentRecording.exists() && currentRecording.length() > 0) {
+                    process(currentRecording);
+                }
             }
         });
         recorder.start(currentRecording);
@@ -205,6 +235,7 @@ public class MainActivity extends Activity {
             recorder = null;
         }
         previewView.setVisibility(View.GONE);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         recordButton.setText("Record");
         if (currentRecording == null || !currentRecording.exists() || currentRecording.length() == 0) {
             statusView.setText("Nothing was recorded.");
@@ -233,6 +264,13 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_PICK_VIDEO && resultCode == RESULT_OK && data != null && data.getData() != null) {
             final Uri uri = data.getData();
             final String name = queryName(uri);
+            final long size = querySize(uri);
+            long free = freeBytes();
+            if (size > 0 && free < size + MIN_FREE_BYTES) {
+                statusView.setText("That video is " + megabytes(size) + " MB and there is only "
+                        + megabytes(free) + " MB free. Free some space first.");
+                return;
+            }
             busy = true;
             progressBar.setVisibility(View.VISIBLE);
             statusView.setText("Copying " + name + "…");
@@ -259,6 +297,19 @@ public class MainActivity extends Activity {
                 ui.post(() -> process(copied));
             }).start();
         }
+    }
+
+    private long querySize(Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.SIZE);
+                if (idx >= 0 && !c.isNull(idx)) {
+                    return c.getLong(idx);
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return -1;
     }
 
     private String queryName(Uri uri) {
@@ -442,6 +493,22 @@ public class MainActivity extends Activity {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
+    private static final long BYTES_PER_SECOND = 1_250_000L; // 10 Mbps
+    private static final long MIN_FREE_BYTES = 500L * 1024 * 1024;
+    private static final long COMFORTABLE_FREE_BYTES = 4L * 1024 * 1024 * 1024;
+
+    private long freeBytes() {
+        try {
+            return new StatFs(workDir.getAbsolutePath()).getAvailableBytes();
+        } catch (RuntimeException e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    private static long megabytes(long bytes) {
+        return bytes / (1024L * 1024);
+    }
+
     private static String clock(double seconds) {
         int total = (int) Math.round(seconds);
         return String.format(Locale.UK, "%d:%02d", total / 60, total % 60);
@@ -449,6 +516,16 @@ public class MainActivity extends Activity {
 
     private static String stamp() {
         return new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.UK).format(new Date());
+    }
+
+    @Override
+    protected void onStop() {
+        // Screen locked, a call arrived, or he switched apps: stop and keep the
+        // recording instead of leaving an unfinished file behind.
+        if (recorder != null && recorder.isRecording()) {
+            stopRecording();
+        }
+        super.onStop();
     }
 
     @Override
