@@ -42,24 +42,6 @@ public class ScreenshotTest {
         MainActivity activity = controller.setup().get();
         shoot(activity, dir + "/idle.png");
 
-        java.io.File clip = java.io.File.createTempFile("rally-01", ".mp4");
-        List<java.io.File> clips = new ArrayList<>();
-        for (int i = 0; i < 4; i++) {
-            clips.add(clip);
-        }
-        List<StrikeDetector.Rally> rallies = new ArrayList<>();
-        rallies.add(new StrikeDetector.Rally(8.0, 22.5, 6, 10.0, 20.0));
-        rallies.add(new StrikeDetector.Rally(40.0, 49.0, 4, 42.0, 47.0));
-        rallies.add(new StrikeDetector.Rally(70.0, 96.0, 11, 72.0, 94.0));
-        rallies.add(new StrikeDetector.Rally(120.0, 133.0, 5, 122.0, 131.0));
-
-        java.lang.reflect.Method show = MainActivity.class.getDeclaredMethod(
-                "showResults", java.io.File.class, List.class, List.class, int.class, double.class);
-        show.setAccessible(true);
-        show.invoke(activity, clip, rallies, clips, 26, 900.0);
-
-        shoot(activity, dir + "/results.png");
-
         // the marking screen, with a synthetic loudness trace and three rallies
         java.io.File fake = java.io.File.createTempFile("source", ".mp4");
         android.content.Intent intent = new android.content.Intent(
