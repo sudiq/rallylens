@@ -41,6 +41,22 @@ public class ScreenshotTest {
         controller.get().setTheme(android.R.style.Theme_Material_NoActionBar);
         MainActivity activity = controller.setup().get();
         shoot(activity, dir + "/idle.png");
+        shootLandscape(activity, dir + "/idle_landscape.png");
+        // the filming screen as it looks once the phone has turned landscape
+        java.lang.reflect.Method enter = MainActivity.class.getDeclaredMethod("enterLandscape");
+        enter.setAccessible(true);
+        enter.invoke(activity);
+        java.lang.reflect.Field holder = MainActivity.class.getDeclaredField("previewHolder");
+        holder.setAccessible(true);
+        ((View) holder.get(activity)).setVisibility(View.VISIBLE);
+        java.lang.reflect.Field status = MainActivity.class.getDeclaredField("statusView");
+        status.setAccessible(true);
+        ((TextView) status.get(activity)).setText(
+                "Recording. Prop the phone at the side of the court, whole court in frame.");
+        java.lang.reflect.Field rec = MainActivity.class.getDeclaredField("recordButton");
+        rec.setAccessible(true);
+        ((android.widget.Button) rec.get(activity)).setText("Stop");
+        shootLandscape(activity, dir + "/recording_landscape.png");
 
         // the marking screen, with a synthetic loudness trace and three rallies
         java.io.File fake = java.io.File.createTempFile("source", ".mp4");
@@ -80,10 +96,16 @@ public class ScreenshotTest {
         System.out.println("wrote screens to " + dir);
     }
 
+    private void shootLandscape(Activity activity, String path) throws Exception {
+        shoot(activity, path, 2160, 1080);
+    }
+
     private void shoot(Activity activity, String path) throws Exception {
+        shoot(activity, path, 1080, 2160);
+    }
+
+    private void shoot(Activity activity, String path, int w, int h) throws Exception {
         View root = activity.getWindow().getDecorView();
-        int w = 1080;
-        int h = 2160;
         root.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
         root.layout(0, 0, w, h);
