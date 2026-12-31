@@ -63,6 +63,10 @@ public class MainActivity extends Activity {
     private TextView titleView;
     private TextView subtitleView;
     private View spacer;
+    private View normalLayer;
+    private View filmingLayer;
+    private TextView filmStatus;
+    private Button stopButton;
 
     private Camera2Recorder recorder;
     private File currentRecording;
@@ -84,7 +88,7 @@ public class MainActivity extends Activity {
         //noinspection ResultOfMethodCallIgnored
         workDir.mkdirs();
         setContentView(buildUi());
-        statusView.setText("Point the phone at the court, or pick a video. "
+        say("Point the phone at the court, or pick a video. "
                 + "Then mark the rallies and the app cuts them out.");
     }
 
@@ -96,7 +100,9 @@ public class MainActivity extends Activity {
     private static final int ACCENT = 0xFFC6FF00;
 
     private View buildUi() {
+        FrameLayout content = new FrameLayout(this);
         LinearLayout root = new LinearLayout(this);
+        normalLayer = root;
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
         root.setPadding(dp(20), dp(18), dp(20), dp(12));
@@ -118,15 +124,41 @@ public class MainActivity extends Activity {
         subtitleView = subtitle;
         root.addView(subtitle);
 
-        FrameLayout holder = new FrameLayout(this);
-        holder.setBackgroundColor(Color.BLACK);
+        // Filming is its own layer: the preview takes the whole screen, with
+        // Stop over it, so the court fills the frame he is looking at.
+        FrameLayout filming = new FrameLayout(this);
+        filming.setBackgroundColor(Color.BLACK);
+        filming.setVisibility(View.GONE);
+        filmingLayer = filming;
+        previewHolder = filming;
+
         previewView = new AutoFitTextureView(this);
-        holder.addView(previewView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        holder.setVisibility(View.GONE);
-        previewHolder = holder;
-        root.addView(holder, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        FrameLayout.LayoutParams previewParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        previewParams.gravity = Gravity.CENTER;
+        filming.addView(previewView, previewParams);
+
+        filmStatus = new TextView(this);
+        filmStatus.setTextColor(TEXT);
+        filmStatus.setTextSize(14f);
+        filmStatus.setPadding(dp(20), dp(16), dp(20), 0);
+        // Readable over a bright court as well as a dark one.
+        filmStatus.setShadowLayer(6f, 0f, 2f, 0xE6000000);
+        filming.addView(filmStatus, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP));
+
+        stopButton = new Button(this);
+        stopButton.setText("Stop");
+        stopButton.setTextSize(18f);
+        stopButton.setTextColor(Color.BLACK);
+        stopButton.setAllCaps(false);
+        stopButton.setBackground(rounded(ACCENT, 28));
+        stopButton.setOnClickListener(v -> onStopClicked());
+        FrameLayout.LayoutParams stopParams = new FrameLayout.LayoutParams(dp(180), dp(56),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        stopParams.bottomMargin = dp(24);
+        filming.addView(stopButton, stopParams);
 
         recordButton = new Button(this);
         recordButton.setText("Record");
@@ -169,7 +201,11 @@ public class MainActivity extends Activity {
         root.addView(spacer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        return root;
+        content.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        content.addView(filming, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return content;
     }
 
     private GradientDrawable rounded(int colour, int radiusDp) {
@@ -217,7 +253,7 @@ public class MainActivity extends Activity {
             if (hasPermissions()) {
                 startRecording();
             } else {
-                statusView.setText("Camera and microphone access are needed to record a match.");
+                say("Camera and microphone access are needed to record a match.");
                 new AlertDialog.Builder(this)
                         .setTitle("Camera and microphone needed")
                         .setMessage("RallyLens records in the app, so it needs both. "
@@ -238,7 +274,7 @@ public class MainActivity extends Activity {
         workDir.mkdirs();
         long free = freeBytes();
         if (free < MIN_FREE_BYTES) {
-            statusView.setText("Not enough free space to record: "
+            say("Not enough free space to record: "
                     + megabytes(free) + " MB free, need at least 500 MB.");
             return;
         }
@@ -252,8 +288,7 @@ public class MainActivity extends Activity {
         // Filming is landscape: turn the screen first so what he frames, the
         // preview, and the saved file all share one frame.
         enterLandscape();
-        previewHolder.setVisibility(View.VISIBLE);
-        statusView.setText("Opening the camera…");
+        say("Opening the camera…");
         openingCamera = true;
         ui.removeCallbacks(openCameraTask);
         ui.postDelayed(openCameraTask, LANDSCAPE_SETTLE_MS);
@@ -267,18 +302,17 @@ public class MainActivity extends Activity {
         recorder = new Camera2Recorder(this, previewView, new Camera2Recorder.Listener() {
             @Override
             public void onRecordingStarted() {
-                recordButton.setText("Stop");
-                statusView.setText("Recording. Prop the phone at the side of the court, whole court in frame.");
+                stopButton.setText("Stop");
+                say("Recording. Prop the phone at the side of the court, whole court in frame.");
             }
 
             @Override
             public void onError(String message) {
                 leaveLandscape();
-                previewHolder.setVisibility(View.GONE);
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 recordButton.setText("Record");
                 recorder = null;
-                statusView.setText(message);
+                say(message);
                 if (currentRecording != null && currentRecording.exists() && currentRecording.length() > 0) {
                     openEditor(currentRecording);
                 }
@@ -295,14 +329,13 @@ public class MainActivity extends Activity {
             recorder.stop();
             recorder = null;
         }
-        previewHolder.setVisibility(View.GONE);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         recordButton.setText("Record");
         if (currentRecording == null || !currentRecording.exists() || currentRecording.length() == 0) {
-            statusView.setText("Nothing was recorded.");
+            say("Nothing was recorded.");
             return;
         }
-        statusView.setText("Saved " + currentRecording.getName() + ". Mark the rallies…");
+        say("Saved " + currentRecording.getName() + ". Mark the rallies…");
         openEditor(currentRecording);
     }
 
@@ -328,13 +361,13 @@ public class MainActivity extends Activity {
             final long size = querySize(uri);
             long free = freeBytes();
             if (size > 0 && free < size + MIN_FREE_BYTES) {
-                statusView.setText("That video is " + megabytes(size) + " MB and there is only "
+                say("That video is " + megabytes(size) + " MB and there is only "
                         + megabytes(free) + " MB free. Free some space first.");
                 return;
             }
             busy = true;
             progressBar.setVisibility(View.VISIBLE);
-            statusView.setText("Copying " + name + "…");
+            say("Copying " + name + "…");
             new Thread(() -> {
                 File copied = new File(workDir, "import-" + stamp() + ".mp4");
                 try (InputStream in = getContentResolver().openInputStream(uri);
@@ -351,7 +384,7 @@ public class MainActivity extends Activity {
                     ui.post(() -> {
                         busy = false;
                         progressBar.setVisibility(View.GONE);
-                        statusView.setText("Could not copy that video: " + e.getMessage());
+                        say("Could not copy that video: " + e.getMessage());
                     });
                     return;
                 }
@@ -403,7 +436,7 @@ public class MainActivity extends Activity {
     private void finishWith(String message) {
         busy = false;
         progressBar.setVisibility(View.GONE);
-        statusView.setText(message);
+        say(message);
     }
 
     private void toast(String message) {
@@ -434,20 +467,38 @@ public class MainActivity extends Activity {
     /** Turn the screen landscape for filming, either way round the phone is held. */
     private void enterLandscape() {
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-        // Filming is the preview: give it the whole screen, keep Stop in reach.
-        titleView.setVisibility(View.GONE);
-        subtitleView.setVisibility(View.GONE);
-        importButton.setVisibility(View.GONE);
-        spacer.setVisibility(View.GONE);
+        // Filming is the preview: the whole screen is the camera, Stop sits on it.
+        normalLayer.setVisibility(View.GONE);
+        filmingLayer.setVisibility(View.VISIBLE);
     }
 
     /** Hand rotation back to the phone once filming is over. */
     private void leaveLandscape() {
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-        titleView.setVisibility(View.VISIBLE);
-        subtitleView.setVisibility(View.VISIBLE);
-        importButton.setVisibility(View.VISIBLE);
-        spacer.setVisibility(View.VISIBLE);
+        filmingLayer.setVisibility(View.GONE);
+        normalLayer.setVisibility(View.VISIBLE);
+    }
+
+    /** Say something on whichever screen he is looking at. */
+    private void say(String text) {
+        statusView.setText(text);
+        if (filmStatus != null) {
+            filmStatus.setText(text);
+        }
+    }
+
+    /** Stop, or cancel a recording that has not opened the camera yet. */
+    private void onStopClicked() {
+        if (openingCamera) {
+            ui.removeCallbacks(openCameraTask);
+            openingCamera = false;
+            currentRecording = null;
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            leaveLandscape();
+            say("Nothing was recorded.");
+            return;
+        }
+        stopRecording();
     }
 
     private static String stamp() {
