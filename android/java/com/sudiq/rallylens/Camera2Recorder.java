@@ -14,6 +14,7 @@ import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
 import android.util.Size;
 import android.graphics.Matrix;
 import android.graphics.RectF;
@@ -348,11 +349,41 @@ public final class Camera2Recorder {
     }
 
     public void stop() {
+        stop(null);
+    }
+
+    /**
+     * Close the camera on the camera thread - the same thread the callbacks run
+     * on, so a stop cannot land in the middle of an open or a configure - and
+     * report back on the UI thread once everything is closed.
+     */
+    public void stop(final Runnable onClosed) {
         if (stopped) {
+            // Already closing: the first stop owns the completion, so a screen
+            // transition can never run twice.
             return;
         }
         stopped = true;
-        teardown();
+        runOnCameraThread(() -> {
+            teardown();
+            if (onClosed != null) {
+                activity.runOnUiThread(onClosed);
+            }
+        });
+    }
+
+    /** Camera work runs in one place, so its resources have one owner at a time. */
+    private void runOnCameraThread(Runnable work) {
+        Handler h = handler;
+        if (h != null && h.getLooper().getThread().isAlive()) {
+            if (Looper.myLooper() == h.getLooper()) {
+                work.run();
+            } else {
+                h.post(work);
+            }
+        } else {
+            work.run();
+        }
     }
 
     /**
@@ -361,23 +392,30 @@ public final class Camera2Recorder {
      * left open locks the phone's camera until the app is killed.
      */
     private void teardown() {
-        try {
-            if (session != null) {
-                session.stopRepeating();
-                session.close();
-            }
-        } catch (CameraAccessException | RuntimeException ignored) {
-        }
+        CameraCaptureSession closingSession = session;
         session = null;
-        // Finalise the MP4 first: recorder.stop() is what makes the file playable.
-        finishRecordingQuietly();
-        recording = false;
-        if (device != null) {
+        if (closingSession != null) {
             try {
-                device.close();
+                closingSession.stopRepeating();
+            } catch (CameraAccessException | RuntimeException ignored) {
+            }
+            try {
+                // Runs even when stopRepeating threw: a session left open holds the camera.
+                closingSession.close();
             } catch (RuntimeException ignored) {
             }
-            device = null;
+        }
+        // Finalise the MP4 before letting go of the recorder: stop() is what
+        // makes the file playable.
+        finishRecordingQuietly();
+        recording = false;
+        CameraDevice closingDevice = device;
+        device = null;
+        if (closingDevice != null) {
+            try {
+                closingDevice.close();
+            } catch (RuntimeException ignored) {
+            }
         }
         if (previewSurface != null) {
             previewSurface.release();
@@ -417,13 +455,15 @@ public final class Camera2Recorder {
         }
     }
 
-    private void fail(String message) {
+    private void fail(final String message) {
         if (failed || stopped) {
             return;
         }
         failed = true;
         stopped = true;
-        teardown();
-        activity.runOnUiThread(() -> listener.onError(message));
+        runOnCameraThread(() -> {
+            teardown();
+            activity.runOnUiThread(() -> listener.onError(message));
+        });
     }
 }
