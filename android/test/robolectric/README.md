@@ -22,3 +22,14 @@ first so it tests the same classes that ship, then runs four checks:
 All four pass on the 30 Dec 2026 build. (`run.sh` arrives without the
 executable bit because it was committed through the web editor; `bash run.sh`
 works regardless.)
+
+## Screens, without a phone
+
+`ScreenshotTest` renders the real screens to PNGs using Robolectric's native
+graphics mode:
+
+    javac ... ScreenshotTest.java
+    java -Dshot.dir=/tmp/shots ... org.junit.runner.JUnitCore com.sudiq.rallylens.ScreenshotTest
+
+It writes `idle.png` and `results.png` at 1080x2160. Thumbnails are black there
+because Robolectric cannot decode video; on a phone they are frames from each clip.
