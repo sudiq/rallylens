@@ -58,6 +58,10 @@ public final class VisualCut {
         public double minPointS = 2.5;
         /** Points longer than this are probably two points, or a stuck signal. */
         public double maxPointS = 90.0;
+        /** How far before a serve a point starts. */
+        public double serveLeadInS = 0.6;
+        /** How far before the next serve the previous point ends. */
+        public double serveTrailS = 0.4;
     }
 
     private VisualCut() {
@@ -150,6 +154,36 @@ public final class VisualCut {
                 out.add(new Span(startS, endS));
             }
             i = Math.max(j, i + 1);
+        }
+        return out;
+    }
+
+    /**
+     * Points cut from serve times: a point runs from just before a serve to just
+     * before the next one. This is the shape the serve-event model feeds, and it
+     * is here so a better event signal can replace the picture-change one
+     * without touching the cutter or the screen.
+     *
+     * @param serveTimes seconds at which a serve was struck, in order
+     * @param durationS  the clip's length, so the last point has an end
+     */
+    public static List<Span> pointsFromServes(double[] serveTimes, double durationS, Config config) {
+        List<Span> out = new ArrayList<>();
+        if (serveTimes == null || serveTimes.length == 0 || durationS <= 0) {
+            return out;
+        }
+        double lead = Math.max(0, config.serveLeadInS);
+        double trail = Math.max(0, config.serveTrailS);
+        double[] sorted = serveTimes.clone();
+        java.util.Arrays.sort(sorted);
+        for (int i = 0; i < sorted.length; i++) {
+            double start = Math.max(0, sorted[i] - lead);
+            double end = i + 1 < sorted.length
+                    ? Math.min(durationS, sorted[i + 1] - trail)
+                    : durationS;
+            if (end - start >= config.minPointS) {
+                out.add(new Span(start, end));
+            }
         }
         return out;
     }
