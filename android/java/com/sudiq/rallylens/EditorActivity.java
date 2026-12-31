@@ -1,0 +1,503 @@
+package com.sudiq.rallylens;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.MediaController;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.widget.VideoView;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Where the rallies get marked. The phone cannot find rallies by itself yet, so
+ * he marks them: the timeline shows the loudness trace and the likely hits, the
+ * playhead scrubs, and two buttons drop the in and out points. The detector's
+ * guesses are drawn faintly as a starting point he can keep or ignore.
+ */
+public class EditorActivity extends Activity implements TimelineView.Listener {
+
+    public static final String EXTRA_SOURCE = "source";
+
+    private static final int BG = 0xFF0E1116;
+    private static final int CARD = 0xFF171C23;
+    private static final int TEXT = 0xFFF2F5F7;
+    private static final int MUTED = 0xFF8A94A0;
+    private static final int ACCENT = 0xFFC6FF00;
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final List<TimelineView.Clip> clips = new ArrayList<>();
+    private final List<File> cut = new ArrayList<>();
+
+    private File source;
+    private double durationS = 0;
+    private float[] loudness;
+    private List<Double> hitTimes = new ArrayList<>();
+
+    private VideoView video;
+    private TimelineView timeline;
+    private TextView status;
+    private TextView summary;
+    private TextView inOut;
+    private ProgressBar progress;
+    private LinearLayout results;
+    private Button playButton;
+    private Button cutButton;
+    private Button saveButton;
+    private double pendingStart = -1;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        String path = getIntent().getStringExtra(EXTRA_SOURCE);
+        if (path == null || !new File(path).exists()) {
+            finish();
+            return;
+        }
+        source = new File(path);
+        setContentView(buildUi());
+        loadMedia();
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable rounded(int colour, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(colour);
+        d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private View buildUi() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG);
+        root.setPadding(dp(16), dp(14), dp(16), dp(10));
+
+        TextView title = new TextView(this);
+        title.setText("Mark the rallies");
+        title.setTextSize(24f);
+        title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
+        title.setTextColor(TEXT);
+        root.addView(title);
+
+        TextView hint = new TextView(this);
+        hint.setText("Tap the timeline to scrub. Set in, set out. The yellow ticks are likely hits.");
+        hint.setTextSize(12f);
+        hint.setTextColor(MUTED);
+        hint.setPadding(0, dp(3), 0, dp(10));
+        root.addView(hint);
+
+        FrameLayout videoHolder = new FrameLayout(this);
+        videoHolder.setBackgroundColor(Color.BLACK);
+        video = new VideoView(this);
+        videoHolder.addView(video, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(videoHolder, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        timeline = new TimelineView(this);
+        timeline.setListener(this);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(132));
+        tl.topMargin = dp(10);
+        root.addView(timeline, tl);
+
+        inOut = new TextView(this);
+        inOut.setTextSize(12f);
+        inOut.setTextColor(MUTED);
+        inOut.setPadding(0, dp(8), 0, dp(2));
+        root.addView(inOut);
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.setPadding(0, dp(6), 0, 0);
+        row1.addView(button("◀ hit", () -> jumpHit(-1), 0.8f, CARD, TEXT));
+        playButton = button("Play", this::togglePlay, 1f, CARD, TEXT);
+        row1.addView(playButton);
+        row1.addView(button("hit ▶", () -> jumpHit(1), 0.8f, CARD, TEXT));
+        root.addView(row1);
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setPadding(0, dp(8), 0, 0);
+        row2.addView(button("Set in", () -> setIn(), 1f, CARD, TEXT));
+        row2.addView(button("Set out", () -> setOut(), 1f, CARD, TEXT));
+        row2.addView(button("Delete", () -> deleteSelected(), 1f, CARD, MUTED));
+        root.addView(row2);
+
+        summary = new TextView(this);
+        summary.setTextSize(13f);
+        summary.setTextColor(TEXT);
+        summary.setPadding(0, dp(10), 0, dp(2));
+        root.addView(summary);
+
+        status = new TextView(this);
+        status.setTextSize(12f);
+        status.setTextColor(MUTED);
+        status.setPadding(0, dp(2), 0, dp(4));
+        root.addView(status);
+
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(100);
+        progress.setVisibility(View.GONE);
+        root.addView(progress, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(5)));
+
+        LinearLayout row3 = new LinearLayout(this);
+        row3.setOrientation(LinearLayout.HORIZONTAL);
+        row3.setPadding(0, dp(8), 0, 0);
+        cutButton = button("Cut rallies", this::cutAll, 1.6f, ACCENT, Color.BLACK);
+        saveButton = button("Save to gallery", this::saveAll, 1f, CARD, ACCENT);
+        saveButton.setEnabled(false);
+        row3.addView(cutButton);
+        row3.addView(saveButton);
+        root.addView(row3);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        results.setPadding(0, dp(8), 0, dp(16));
+        scroll.addView(results);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(120)));
+
+        return root;
+    }
+
+    private Button button(String label, Runnable action, float weight, int bg, int fg) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(14f);
+        b.setTextColor(fg);
+        b.setBackground(rounded(bg, 12));
+        b.setOnClickListener(v -> action.run());
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0,
+                dp(46), weight);
+        p.rightMargin = dp(6);
+        b.setLayoutParams(p);
+        return b;
+    }
+
+    // ------------------------------------------------------------- media load
+
+    private void loadMedia() {
+        video.setVideoPath(source.getAbsolutePath());
+        MediaController controller = new MediaController(this);
+        controller.setAnchorView(video);
+        video.setMediaController(controller);
+        video.setOnPreparedListener(mp -> {
+            durationS = mp.getDuration() / 1000.0;
+            timeline.setPlayhead(0);
+            updateInOut();
+            updateSummary();
+            loadAnalysis();
+        });
+        video.setOnCompletionListener(mp -> playButton.setText("Play"));
+    }
+
+    private void loadAnalysis() {
+        status.setText("Reading the sound…");
+        new Thread(() -> {
+            try {
+                AudioAnalyzer.Result r = AudioAnalyzer.analyze(source,
+                        new StrikeDetector.Config(), null);
+                if (r.hasAudio && r.envDb.length > 0) {
+                    loudness = StrikeDetector.toDb(r.envDb);
+                    int[] strikes = StrikeDetector.findStrikes(r.envDb, new StrikeDetector.Config());
+                    List<Double> hits = new ArrayList<>();
+                    for (int f : strikes) {
+                        hits.add(f * 0.01);
+                    }
+                    List<TimelineView.Clip> suggested = new ArrayList<>();
+                    for (StrikeDetector.Rally rally : StrikeDetector.groupRallies(
+                            strikes, 10f, durationS, new StrikeDetector.Config())) {
+                        suggested.add(new TimelineView.Clip(rally.startS, rally.endS));
+                    }
+                    final List<Double> hitCopy = hits;
+                    final List<TimelineView.Clip> suggestCopy = suggested;
+                    ui.post(() -> {
+                        hitTimes = hitCopy;
+                        timeline.setData(loudness, hitTimes, durationS);
+                        timeline.setSuggestions(suggestCopy);
+                        status.setText(suggestCopy.isEmpty()
+                                ? "No automatic suggestions: mark the rallies yourself."
+                                : suggestCopy.size() + " suggestions in grey. Tap the timeline, set in and out.");
+                    });
+                } else {
+                    ui.post(() -> status.setText("That video has no sound: mark the rallies by eye."));
+                }
+            } catch (Exception e) {
+                ui.post(() -> status.setText("Could not read the sound: " + e.getMessage()));
+            }
+            loadFilmstrip();
+        }).start();
+    }
+
+    private void loadFilmstrip() {
+        List<Bitmap> frames = new ArrayList<>();
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(source.getAbsolutePath());
+            int cells = 8;
+            for (int i = 0; i < cells; i++) {
+                long us = (long) ((i + 0.5) / cells * durationS * 1_000_000L);
+                frames.add(r.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        160, 90));
+            }
+        } catch (RuntimeException ignored) {
+            // no filmstrip is fine; the trace still works
+        } finally {
+            try {
+                r.release();
+            } catch (RuntimeException | IOException ignored) {
+            }
+        }
+        ui.post(() -> timeline.setFrames(frames));
+    }
+
+    // ---------------------------------------------------------------- actions
+
+    private void togglePlay() {
+        if (video.isPlaying()) {
+            video.pause();
+            playButton.setText("Play");
+        } else {
+            video.seekTo((int) (timelinePlayhead() * 1000));
+            video.start();
+            playButton.setText("Pause");
+        }
+    }
+
+    private double timelinePlayhead() {
+        return currentPlayhead;
+    }
+
+    private double currentPlayhead = 0;
+
+    private void jumpHit(int direction) {
+        if (hitTimes.isEmpty()) {
+            toast("No hits detected in this video");
+            return;
+        }
+        double now = currentPlayhead;
+        double target = direction > 0 ? durationS : 0;
+        if (direction > 0) {
+            for (double t : hitTimes) {
+                if (t > now + 0.2) {
+                    target = t;
+                    break;
+                }
+            }
+        } else {
+            for (int i = hitTimes.size() - 1; i >= 0; i--) {
+                if (hitTimes.get(i) < now - 0.2) {
+                    target = hitTimes.get(i);
+                    break;
+                }
+            }
+        }
+        seekTo(target);
+    }
+
+    private void seekTo(double seconds) {
+        currentPlayhead = Math.max(0, Math.min(durationS, seconds));
+        timeline.setPlayhead(currentPlayhead);
+        video.seekTo((int) (currentPlayhead * 1000));
+        updateInOut();
+    }
+
+    private void setIn() {
+        pendingStart = currentPlayhead;
+        updateInOut();
+        toast("In at " + TimelineView.clock(pendingStart));
+    }
+
+    private void setOut() {
+        if (pendingStart < 0) {
+            pendingStart = Math.max(0, currentPlayhead - 12);
+        }
+        double start = Math.min(pendingStart, currentPlayhead);
+        double end = Math.max(pendingStart, currentPlayhead);
+        if (end - start < 1) {
+            toast("Mark at least a second: set in, scrub, then set out");
+            return;
+        }
+        clips.add(new TimelineView.Clip(start, end));
+        pendingStart = -1;
+        timeline.setClips(clips);
+        timeline.select(clips.size() - 1);
+        updateSummary();
+        updateInOut();
+    }
+
+    private void deleteSelected() {
+        int i = timeline.selectedClip();
+        if (i >= 0 && i < clips.size()) {
+            clips.remove(i);
+            timeline.setClips(clips);
+            timeline.select(clips.isEmpty() ? -1 : clips.size() - 1);
+            updateSummary();
+        }
+    }
+
+    private void updateSummary() {
+        double total = 0;
+        for (TimelineView.Clip c : clips) {
+            total += c.endS - c.startS;
+        }
+        summary.setText(clips.isEmpty()
+                ? "No rallies marked yet"
+                : clips.size() + (clips.size() == 1 ? " rally" : " rallies")
+                        + "  ·  " + TimelineView.clock(total) + " total");
+    }
+
+    private void updateInOut() {
+        String in = pendingStart >= 0 ? TimelineView.clock(pendingStart) : "—";
+        inOut.setText("In " + in + "   ·   Playhead " + TimelineView.clock(currentPlayhead)
+                + "   ·   " + (clips.isEmpty() ? "no rallies yet" : clips.size() + " marked"));
+    }
+
+    private void cutAll() {
+        if (clips.isEmpty()) {
+            toast("Mark a rally first");
+            return;
+        }
+        progress.setVisibility(View.VISIBLE);
+        progress.setProgress(0);
+        cutButton.setEnabled(false);
+        cut.clear();
+        results.removeAllViews();
+        final List<TimelineView.Clip> toCut = new ArrayList<>(clips);
+        new Thread(() -> {
+            File dir = new File(getExternalFilesDir(null), "rallylens");
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            for (int i = 0; i < toCut.size(); i++) {
+                TimelineView.Clip c = toCut.get(i);
+                final int number = i + 1;
+                File out = new File(dir, String.format(Locale.UK, "rally-%02d.mp4", number));
+                try {
+                    ClipCutter.cut(source, c.startS, c.endS, out);
+                    cut.add(out);
+                } catch (IOException e) {
+                    final String message = e.getMessage();
+                    ui.post(() -> toast("Clip " + number + " failed: " + message));
+                }
+                final int pct = (int) (100.0 * (i + 1) / toCut.size());
+                ui.post(() -> progress.setProgress(pct));
+            }
+            ui.post(this::showCut);
+        }).start();
+    }
+
+    private void showCut() {
+        progress.setVisibility(View.GONE);
+        cutButton.setEnabled(true);
+        saveButton.setEnabled(!cut.isEmpty());
+        results.removeAllViews();
+        for (int i = 0; i < cut.size(); i++) {
+            final File f = cut.get(i);
+            TextView row = new TextView(this);
+            row.setText("Rally " + (i + 1) + "  ·  " + (f.length() / 1024) + " KB");
+            row.setTextColor(TEXT);
+            row.setTextSize(13f);
+            row.setPadding(dp(4), dp(8), dp(4), dp(8));
+            row.setOnClickListener(v -> playFile(f));
+            results.addView(row);
+        }
+        toast(cut.size() + " clips cut");
+    }
+
+    private void playFile(File f) {
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(Uri.fromFile(f), "video/mp4");
+        try {
+            startActivity(i);
+        } catch (RuntimeException e) {
+            toast("No player for that clip");
+        }
+    }
+
+    private void saveAll() {
+        new Thread(() -> {
+            int saved = 0;
+            for (int i = 0; i < cut.size(); i++) {
+                try {
+                    GalleryExport.save(this, cut.get(i),
+                            String.format(Locale.UK, "RallyLens-%d.mp4", i + 1));
+                    saved++;
+                } catch (IOException | SecurityException ignored) {
+                }
+            }
+            final int n = saved;
+            ui.post(() -> toast(n + " saved to Movies/RallyLens"));
+        }).start();
+    }
+
+    private void toast(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    /** Fills the screen with data for a render test; no video decoding involved. */
+    void fillForTest(float[] loudnessDb, List<Double> hits, double duration,
+                     List<TimelineView.Clip> marked, List<TimelineView.Clip> suggested) {
+        durationS = duration;
+        hitTimes = hits;
+        timeline.setData(loudnessDb, hits, duration);
+        timeline.setSuggestions(suggested);
+        clips.clear();
+        clips.addAll(marked);
+        timeline.setClips(clips);
+        timeline.select(clips.isEmpty() ? -1 : 0);
+        currentPlayhead = duration * 0.34;
+        timeline.setPlayhead(currentPlayhead);
+        updateSummary();
+        updateInOut();
+        status.setText("3 suggestions in grey. Tap the timeline, set in and out.");
+    }
+
+    // --------------------------------------------------------------- timeline
+
+    @Override
+    public void onSeek(double seconds) {
+        currentPlayhead = seconds;
+        video.seekTo((int) (seconds * 1000));
+        updateInOut();
+    }
+
+    @Override
+    public void onClipChanged(int index) {
+        if (index >= 0 && index < clips.size()) {
+            TimelineView.Clip c = clips.get(index);
+            timeline.setPlayhead(c.startS);
+        }
+        updateSummary();
+    }
+}
