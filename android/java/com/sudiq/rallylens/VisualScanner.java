@@ -6,7 +6,8 @@ import android.media.MediaMetadataRetriever;
 import java.io.File;
 
 /**
- * Reads a video's picture and measures how much it changes from frame to frame.
+ * Reads a video's picture and measures how much of the court changes from frame
+ * to frame.
  *
  * Sound is not used at all, so a clip recorded with the microphone off, or one
  * where the court noise drowns everything, still produces a signal: still while
@@ -35,6 +36,15 @@ public final class VisualScanner {
     private static final int HEIGHT = 90;
     /** A long match is sampled more coarsely so the scan still finishes. */
     private static final int MAX_SAMPLES = 4800;
+    /** Blocks the frame is judged in. */
+    private static final int BLOCK_COLS = 10;
+    private static final int BLOCK_ROWS = 6;
+    private static final int BLOCK_W = WIDTH / BLOCK_COLS;
+    private static final int BLOCK_H = HEIGHT / BLOCK_ROWS;
+    /** The strip nearest the camera: a passer-by fills it, play does not. */
+    private static final int PLAY_AREA_BOTTOM = (int) (HEIGHT * 0.82);
+    /** A block counts as changed above this much grey difference (0-255). */
+    private static final int BLOCK_CHANGE = 4;
 
     private VisualScanner() {
     }
@@ -94,16 +104,41 @@ public final class VisualScanner {
         }
     }
 
-    /** Mean change per pixel, on a 0-255 grey scale. */
+    /**
+     * What fraction of the court changed, block by block. Counting blocks
+     * rather than averaging pixels keeps one huge change (a player walking
+     * across the lens) from swamping a rally, and the strip nearest the camera
+     * is left out because that is where a passer-by fills the frame.
+     */
     private static float difference(int[] a, int[] b) {
-        long sum = 0;
-        for (int i = 0; i < a.length; i++) {
-            int pa = a[i];
-            int pb = b[i];
-            int la = ((pa >> 16 & 0xFF) * 77 + (pa >> 8 & 0xFF) * 150 + (pa & 0xFF) * 29) >> 8;
-            int lb = ((pb >> 16 & 0xFF) * 77 + (pb >> 8 & 0xFF) * 150 + (pb & 0xFF) * 29) >> 8;
-            sum += Math.abs(la - lb);
+        int changed = 0;
+        int blocks = 0;
+        for (int by = 0; by < BLOCK_ROWS; by++) {
+            int y0 = by * BLOCK_H;
+            if (y0 >= PLAY_AREA_BOTTOM) {
+                continue;
+            }
+            for (int bx = 0; bx < BLOCK_COLS; bx++) {
+                int x0 = bx * BLOCK_W;
+                int sum = 0;
+                int count = 0;
+                for (int y = y0; y < Math.min(y0 + BLOCK_H, PLAY_AREA_BOTTOM); y += 2) {
+                    int row = y * WIDTH;
+                    for (int x = x0; x < x0 + BLOCK_W; x++) {
+                        int pa = a[row + x];
+                        int pb = b[row + x];
+                        int la = ((pa >> 16 & 0xFF) * 77 + (pa >> 8 & 0xFF) * 150 + (pa & 0xFF) * 29) >> 8;
+                        int lb = ((pb >> 16 & 0xFF) * 77 + (pb >> 8 & 0xFF) * 150 + (pb & 0xFF) * 29) >> 8;
+                        sum += Math.abs(la - lb);
+                        count++;
+                    }
+                }
+                blocks++;
+                if (count > 0 && sum / count > BLOCK_CHANGE) {
+                    changed++;
+                }
+            }
         }
-        return (float) ((double) sum / a.length);
+        return blocks == 0 ? 0f : (float) changed / blocks;
     }
 }
