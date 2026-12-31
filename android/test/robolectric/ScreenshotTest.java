@@ -43,19 +43,14 @@ public class ScreenshotTest {
         shoot(activity, dir + "/idle.png");
         shootLandscape(activity, dir + "/idle_landscape.png");
         // the filming screen as it looks once the phone has turned landscape
+        // the filming screen as it looks once the phone has turned landscape
         java.lang.reflect.Method enter = MainActivity.class.getDeclaredMethod("enterLandscape");
         enter.setAccessible(true);
         enter.invoke(activity);
-        java.lang.reflect.Field holder = MainActivity.class.getDeclaredField("previewHolder");
-        holder.setAccessible(true);
-        ((View) holder.get(activity)).setVisibility(View.VISIBLE);
-        java.lang.reflect.Field status = MainActivity.class.getDeclaredField("statusView");
+        java.lang.reflect.Field status = MainActivity.class.getDeclaredField("filmStatus");
         status.setAccessible(true);
         ((TextView) status.get(activity)).setText(
                 "Recording. Prop the phone at the side of the court, whole court in frame.");
-        java.lang.reflect.Field rec = MainActivity.class.getDeclaredField("recordButton");
-        rec.setAccessible(true);
-        ((android.widget.Button) rec.get(activity)).setText("Stop");
         shootLandscape(activity, dir + "/recording_landscape.png");
 
         // the marking screen, with a synthetic loudness trace and three rallies
