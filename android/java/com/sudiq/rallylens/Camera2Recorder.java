@@ -359,8 +359,12 @@ public final class Camera2Recorder {
      */
     public void stop(final Runnable onClosed) {
         if (stopped) {
-            // Already closing: the first stop owns the completion, so a screen
-            // transition can never run twice.
+            // Already closed or closing (a failure may have got there first).
+            // The caller still gets its completion, so a screen waiting on this
+            // close can never be stranded; the teardown itself still runs once.
+            if (onClosed != null) {
+                activity.runOnUiThread(onClosed);
+            }
             return;
         }
         stopped = true;
