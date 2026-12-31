@@ -42,9 +42,16 @@ public final class VisualCut {
         /** Which part of that window is "resting". */
         public double baselinePercentile = 0.15;
         /** How much busier than resting counts as play. */
-        public double activeFactor = 1.8;
-        /** Absolute floor, so a silent, dead-still video cannot trip the factor. */
-        public double activeFloor = 1.5;
+        public double activeFactor = 1.6;
+        /** Absolute floor, so a dead-still video cannot trip the factor. */
+        public double activeFloor = 0.06;
+        /**
+         * More than this much of the frame changing at once is something close
+         * to the lens - a player walking past, a hand, a bag - not a rally.
+         */
+        public double obstructionFraction = 0.75;
+        /** How long the picture must have been still before a point can start. */
+        public double stillnessS = 1.5;
         /** A pause shorter than this does not split a point (a bounce, a let). */
         public double bridgeGapS = 1.2;
         /** Points shorter than this are not points. */
@@ -57,26 +64,35 @@ public final class VisualCut {
     }
 
     /**
-     * @param motion how much the picture changed since the previous sample
+     * @param activity the fraction of the court that changed since the previous
+     *                 sample, 0 to 1
      * @return candidate points, in order
      */
-    public static List<Span> points(float[] motion, Config config) {
+    public static List<Span> points(float[] activity, Config config) {
         List<Span> out = new ArrayList<>();
-        if (motion == null || motion.length < 4) {
+        if (activity == null || activity.length < 4) {
             return out;
         }
-        int n = motion.length;
+        int n = activity.length;
         double fps = Math.max(1.0, config.sampleRate);
         int smoothK = Math.max(1, (int) Math.round(config.smoothS * fps));
         int baseW = Math.max(2, (int) Math.round(config.baselineS * fps));
         int gapFrames = Math.max(1, (int) Math.round(config.bridgeGapS * fps));
+        int stillFrames = Math.max(1, (int) Math.round(config.stillnessS * fps));
+
+        // Something right in front of the lens is not play: drop it before
+        // smoothing so it cannot drag the baseline or start a point.
+        float[] cleaned = new float[n];
+        for (int i = 0; i < n; i++) {
+            cleaned[i] = activity[i] > config.obstructionFraction ? 0f : activity[i];
+        }
 
         float[] smooth = new float[n];
         double running = 0;
         for (int i = 0; i < n; i++) {
-            running += motion[i];
+            running += cleaned[i];
             if (i >= smoothK) {
-                running -= motion[i - smoothK];
+                running -= cleaned[i - smoothK];
             }
             smooth[i] = (float) (running / Math.min(i + 1, smoothK));
         }
@@ -102,6 +118,12 @@ public final class VisualCut {
                 continue;
             }
             int start = i;
+            // A point starts from stillness: if the picture was already busy,
+            // this is the middle of something, not the start of a point.
+            int quietBefore = 0;
+            for (int k = start - 1; k >= 0 && !active[k]; k--) {
+                quietBefore++;
+            }
             int end = i;
             int j = i + 1;
             while (j < n) {
@@ -109,8 +131,6 @@ public final class VisualCut {
                     end = j;
                     j++;
                 } else {
-                    // A short quiet spell inside a point (a ball being collected)
-                    // does not end it; a long one does.
                     int k = j;
                     while (k < n && !active[k] && k - j < gapFrames) {
                         k++;
@@ -125,7 +145,8 @@ public final class VisualCut {
             double startS = start / fps;
             double endS = (end + 1) / fps;
             double length = endS - startS;
-            if (length >= config.minPointS && length <= config.maxPointS) {
+            boolean startsFromStillness = quietBefore >= stillFrames;
+            if (startsFromStillness && length >= config.minPointS && length <= config.maxPointS) {
                 out.add(new Span(startS, endS));
             }
             i = Math.max(j, i + 1);
