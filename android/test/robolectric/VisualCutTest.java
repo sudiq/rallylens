@@ -17,7 +17,10 @@ public class VisualCutTest {
 
     private static final double FPS = 4.0;
 
-    /** quiet seconds, then busy seconds, then quiet again, and so on. */
+    /**
+     * Values are the fraction of the court that changed, 0 to 1: about 0.02 is
+     * a still court, 0.3 is a rally, 0.9 is somebody walking past the lens.
+     */
     private static float[] series(double[][] sections) {
         int total = 0;
         for (double[] s : sections) {
@@ -37,7 +40,7 @@ public class VisualCutTest {
     @Test
     public void onePointIsFoundBetweenTwoQuietStretches() {
         float[] motion = series(new double[][]{
-                {1.0, 5}, {12.0, 8}, {1.0, 5}
+                {0.02, 5}, {0.30, 8}, {0.02, 5}
         });
         List<VisualCut.Span> spans = VisualCut.points(motion, new VisualCut.Config());
         assertEquals("one point", 1, spans.size());
@@ -48,7 +51,7 @@ public class VisualCutTest {
     @Test
     public void aShortBlipIsNotAPoint() {
         float[] motion = series(new double[][]{
-                {1.0, 10}, {12.0, 1}, {1.0, 10}
+                {0.02, 10}, {0.30, 1}, {0.02, 10}
         });
         assertEquals("a quarter of a second of movement is not a rally",
                 0, VisualCut.points(motion, new VisualCut.Config()).size());
@@ -57,7 +60,7 @@ public class VisualCutTest {
     @Test
     public void aBallBeingCollectedDoesNotSplitThePoint() {
         float[] motion = series(new double[][]{
-                {1.0, 5}, {12.0, 4}, {1.0, 1}, {12.0, 4}, {1.0, 5}
+                {0.02, 5}, {0.30, 4}, {0.02, 1}, {0.30, 4}, {0.02, 5}
         });
         List<VisualCut.Span> spans = VisualCut.points(motion, new VisualCut.Config());
         assertEquals("a one second lull inside a rally keeps it one point", 1, spans.size());
@@ -65,15 +68,35 @@ public class VisualCutTest {
     }
 
     @Test
+    public void somebodyWalkingPastTheLensIsNotAPoint() {
+        float[] motion = series(new double[][]{
+                {0.02, 4}, {0.95, 3}, {0.02, 4}, {0.30, 6}, {0.02, 4}
+        });
+        List<VisualCut.Span> spans = VisualCut.points(motion, new VisualCut.Config());
+        assertEquals("one point, and it is the rally", 1, spans.size());
+        assertTrue("the point starts after the walk-past, not on it",
+                spans.get(0).startS >= 10.0);
+    }
+
+    @Test
+    public void aPointMustStartFromAPause() {
+        // Busy from the first sample: this is the middle of something, and a cut
+        // that starts mid-rally is worse than no cut.
+        float[] motion = series(new double[][]{{0.30, 10}, {0.02, 5}});
+        assertEquals("no point without stillness before it",
+                0, VisualCut.points(motion, new VisualCut.Config()).size());
+    }
+
+    @Test
     public void aDeadStillVideoSuggestsNothing() {
-        float[] motion = series(new double[][]{{0.2, 30}});
+        float[] motion = series(new double[][]{{0.01, 30}});
         assertEquals("no movement, no guesses", 0, VisualCut.points(motion, new VisualCut.Config()).size());
     }
 
     @Test
     public void severalPointsAreFoundInOrder() {
         float[] motion = series(new double[][]{
-                {1.0, 4}, {12.0, 6}, {1.0, 4}, {12.0, 6}, {1.0, 4}, {12.0, 6}, {1.0, 4}
+                {0.02, 4}, {0.30, 6}, {0.02, 4}, {0.30, 6}, {0.02, 4}, {0.30, 6}, {0.02, 4}
         });
         List<VisualCut.Span> spans = VisualCut.points(motion, new VisualCut.Config());
         assertEquals("three points", 3, spans.size());
