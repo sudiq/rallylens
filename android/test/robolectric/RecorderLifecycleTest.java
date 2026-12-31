@@ -102,9 +102,11 @@ public class RecorderLifecycleTest {
         ShadowLooper.idleMainLooper();
         assertEquals("the camera is closed exactly once", 1, closed[0]);
 
+        // A later stop still gets its completion - a screen waiting on the close
+        // must never be stranded - but nothing is torn down a second time.
         recorder.stop(() -> closed[0]++);
         ShadowLooper.idleMainLooper();
-        assertEquals("a second stop must not close anything twice", 1, closed[0]);
+        assertEquals("the later stop is still told the camera is closed", 2, closed[0]);
     }
 
     @Test
