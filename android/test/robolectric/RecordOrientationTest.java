@@ -126,6 +126,34 @@ public class RecordOrientationTest {
                         : started.getStringExtra(EditorActivity.EXTRA_SOURCE));
     }
 
+    @Test
+    public void aSecondStopWhileClosingChangesNothing() throws Exception {
+        ShadowApplication app = Shadows.shadowOf(RuntimeEnvironment.getApplication());
+        app.grantPermissions(android.Manifest.permission.CAMERA,
+                android.Manifest.permission.RECORD_AUDIO);
+
+        TestHome home = Robolectric.buildActivity(TestHome.class).setup().get();
+        java.io.File written = java.io.File.createTempFile("match", ".mp4");
+        java.io.FileOutputStream out = new java.io.FileOutputStream(written);
+        out.write(new byte[]{0, 0, 0, 24, 'f', 't', 'y', 'p'});
+        out.close();
+        Field current = MainActivity.class.getDeclaredField("currentRecording");
+        current.setAccessible(true);
+        current.set(home, written);
+
+        // A close is already in flight (the camera takes a moment to let go).
+        Field closingField = MainActivity.class.getDeclaredField("closing");
+        closingField.setAccessible(true);
+        closingField.set(home, true);
+
+        Method stop = MainActivity.class.getDeclaredMethod("stopRecording");
+        stop.setAccessible(true);
+        stop.invoke(home);
+
+        assertEquals("no second screen change while the camera is still closing",
+                null, Shadows.shadowOf((android.app.Activity) home).getNextStartedActivity());
+    }
+
     /** The real screen, with a disk that has room on it. */
     public static class TestHome extends MainActivity {
         @Override
