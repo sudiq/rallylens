@@ -67,6 +67,24 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     private Button cutButton;
     private Button saveButton;
     private double pendingStart = -1;
+    private boolean playing;
+
+    /**
+     * While it plays, the playhead has to move with it. Without this the
+     * timeline sat at whatever was last tapped, which reads as a dead slider.
+     */
+    private final Runnable followPlayback = new Runnable() {
+        @Override
+        public void run() {
+            if (!playing || video == null) {
+                return;
+            }
+            currentPlayhead = video.getCurrentPosition() / 1000.0;
+            timeline.setPlayhead(currentPlayhead);
+            updateInOut();
+            ui.postDelayed(this, 100);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -115,8 +133,12 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         FrameLayout videoHolder = new FrameLayout(this);
         videoHolder.setBackgroundColor(Color.BLACK);
         video = new VideoView(this);
-        videoHolder.addView(video, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Centre the picture in its box: a portrait clip pinned to the top left
+        // of a wide holder is what "the video looks weird" was.
+        FrameLayout.LayoutParams videoParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        videoParams.gravity = Gravity.CENTER;
+        videoHolder.addView(video, videoParams);
         root.addView(videoHolder, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -219,7 +241,14 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
             updateSummary();
             loadAnalysis();
         });
-        video.setOnCompletionListener(mp -> playButton.setText("Play"));
+        video.setOnCompletionListener(mp -> {
+            playing = false;
+            ui.removeCallbacks(followPlayback);
+            playButton.setText("Play");
+            currentPlayhead = durationS;
+            timeline.setPlayhead(currentPlayhead);
+            updateInOut();
+        });
     }
 
     private void loadAnalysis() {
@@ -285,13 +314,18 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     // ---------------------------------------------------------------- actions
 
     private void togglePlay() {
-        if (video.isPlaying()) {
+        if (playing) {
             video.pause();
+            playing = false;
+            ui.removeCallbacks(followPlayback);
             playButton.setText("Play");
         } else {
-            video.seekTo((int) (timelinePlayhead() * 1000));
+            seekTo(currentPlayhead);
             video.start();
+            playing = true;
             playButton.setText("Pause");
+            ui.removeCallbacks(followPlayback);
+            ui.post(followPlayback);
         }
     }
 
@@ -483,11 +517,23 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         status.setText("3 suggestions in grey. Tap the timeline, set in and out.");
     }
 
+    @Override
+    protected void onStop() {
+        // Nothing should keep ticking once the screen is gone.
+        playing = false;
+        ui.removeCallbacks(followPlayback);
+        if (video != null) {
+            video.pause();
+        }
+        super.onStop();
+    }
+
     // --------------------------------------------------------------- timeline
 
     @Override
     public void onSeek(double seconds) {
         currentPlayhead = seconds;
+        timeline.setPlayhead(currentPlayhead);
         video.seekTo((int) (seconds * 1000));
         updateInOut();
     }
