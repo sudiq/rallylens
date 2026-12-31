@@ -18,6 +18,18 @@ import org.robolectric.annotation.Config;
 public class CameraGeometryTest {
 
     @Test
+    public void previewIsCentredInItsSpace() throws Exception {
+        MainActivity home = org.robolectric.Robolectric.buildActivity(MainActivity.class).setup().get();
+        java.lang.reflect.Field f = MainActivity.class.getDeclaredField("previewView");
+        f.setAccessible(true);
+        View preview = (View) f.get(home);
+        android.widget.FrameLayout.LayoutParams params =
+                (android.widget.FrameLayout.LayoutParams) preview.getLayoutParams();
+        assertEquals("a letterboxed preview must be centred, not pinned to a corner",
+                android.view.Gravity.CENTER, params.gravity);
+    }
+
+    @Test
     public void videoSizePrefers1080p16by9() {
         Size[] supported = {
                 new Size(3840, 2160), new Size(1920, 1080), new Size(1440, 1080),
