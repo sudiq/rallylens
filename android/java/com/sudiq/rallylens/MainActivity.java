@@ -295,19 +295,23 @@ public class MainActivity extends Activity {
     }
 
     private void openCamera() {
-        openingCamera = false;
-        if (currentRecording == null) {
+        // Opening stays "in progress" until the camera answers: a stop in that
+        // window has to cancel, not race a session that is about to appear.
+        if (currentRecording == null || !openingCamera) {
             return;
         }
         recorder = new Camera2Recorder(this, previewView, new Camera2Recorder.Listener() {
             @Override
             public void onRecordingStarted() {
+                openingCamera = false;
                 stopButton.setText("Stop");
                 say("Recording. Prop the phone at the side of the court, whole court in frame.");
             }
 
             @Override
             public void onError(String message) {
+                // The recorder has already closed its camera, session and thread.
+                openingCamera = false;
                 leaveLandscape();
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 recordButton.setText("Record");
@@ -324,11 +328,13 @@ public class MainActivity extends Activity {
     private void stopRecording() {
         ui.removeCallbacks(openCameraTask);
         openingCamera = false;
-        leaveLandscape();
+        // Close the camera before the preview disappears: the view must outlive
+        // the surface it is showing.
         if (recorder != null) {
             recorder.stop();
             recorder = null;
         }
+        leaveLandscape();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         recordButton.setText("Record");
         if (currentRecording == null || !currentRecording.exists() || currentRecording.length() == 0) {
@@ -490,15 +496,24 @@ public class MainActivity extends Activity {
     /** Stop, or cancel a recording that has not opened the camera yet. */
     private void onStopClicked() {
         if (openingCamera) {
-            ui.removeCallbacks(openCameraTask);
-            openingCamera = false;
-            currentRecording = null;
-            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            leaveLandscape();
-            say("Nothing was recorded.");
+            cancelOpening();
             return;
         }
         stopRecording();
+    }
+
+    /** Stopped before the camera ever opened: close anything it left open. */
+    private void cancelOpening() {
+        ui.removeCallbacks(openCameraTask);
+        openingCamera = false;
+        if (recorder != null) {
+            recorder.stop();
+            recorder = null;
+        }
+        currentRecording = null;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        leaveLandscape();
+        say("Nothing was recorded.");
     }
 
     private static String stamp() {
@@ -519,6 +534,8 @@ public class MainActivity extends Activity {
         // recording instead of leaving an unfinished file behind.
         if (recorder != null && recorder.isRecording()) {
             stopRecording();
+        } else if (openingCamera) {
+            cancelOpening();
         }
         ui.removeCallbacks(openCameraTask);
         openingCamera = false;
