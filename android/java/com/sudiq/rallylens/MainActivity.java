@@ -303,8 +303,8 @@ public class MainActivity extends Activity {
             statusView.setText("Nothing was recorded.");
             return;
         }
-        statusView.setText("Saved " + currentRecording.getName() + ". Finding the rallies…");
-        process(currentRecording);
+        statusView.setText("Saved " + currentRecording.getName() + ". Mark the rallies…");
+        openEditor(currentRecording);
     }
 
     // ------------------------------------------------------------------ pick
@@ -356,7 +356,7 @@ public class MainActivity extends Activity {
                     });
                     return;
                 }
-                ui.post(() -> process(copied));
+                ui.post(() -> openEditor(copied));
             }).start();
         }
     }
@@ -388,6 +388,14 @@ public class MainActivity extends Activity {
         } catch (RuntimeException ignored) {
         }
         return "video";
+    }
+
+    private void openEditor(File source) {
+        busy = false;
+        progressBar.setVisibility(View.GONE);
+        Intent intent = new Intent(this, EditorActivity.class);
+        intent.putExtra(EditorActivity.EXTRA_SOURCE, source.getAbsolutePath());
+        startActivity(intent);
     }
 
     // -------------------------------------------------------------- analysis
