@@ -88,6 +88,25 @@ public class VisualCutTest {
     }
 
     @Test
+    public void pointsRunFromOneServeToTheNext() {
+        List<VisualCut.Span> spans = VisualCut.pointsFromServes(
+                new double[]{5, 40, 80}, 100, new VisualCut.Config());
+        assertEquals("three serves, three points", 3, spans.size());
+        assertEquals("starts just before the serve", 4.4, spans.get(0).startS, 0.01);
+        assertEquals("ends just before the next serve", 39.6, spans.get(0).endS, 0.01);
+        assertEquals("the last point runs to the end of the clip", 100, spans.get(2).endS, 0.01);
+    }
+
+    @Test
+    public void servesOutOfOrderStillGiveOrderedPoints() {
+        List<VisualCut.Span> spans = VisualCut.pointsFromServes(
+                new double[]{80, 5, 40}, 100, new VisualCut.Config());
+        assertEquals(3, spans.size());
+        assertTrue(spans.get(0).startS < spans.get(1).startS);
+        assertTrue(spans.get(1).startS < spans.get(2).startS);
+    }
+
+    @Test
     public void aDeadStillVideoSuggestsNothing() {
         float[] motion = series(new double[][]{{0.01, 30}});
         assertEquals("no movement, no guesses", 0, VisualCut.points(motion, new VisualCut.Config()).size());
