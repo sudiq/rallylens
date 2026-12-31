@@ -15,6 +15,7 @@ rm -rf build
 mkdir -p build/gen build/classes build/dex
 
 echo "[1/8] icon"
+mkdir -p res/drawable
 python3 - <<'PY2'
 import zlib, struct
 W = H = 192
