@@ -31,6 +31,14 @@ public final class AutoFitTextureView extends TextureView {
         requestLayout();
     }
 
+    int aspectWidth() {
+        return ratioWidth;
+    }
+
+    int aspectHeight() {
+        return ratioHeight;
+    }
+
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
