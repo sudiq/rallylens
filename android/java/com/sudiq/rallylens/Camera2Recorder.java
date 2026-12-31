@@ -15,6 +15,8 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Size;
+import android.graphics.Matrix;
+import android.graphics.RectF;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.WindowManager;
@@ -76,6 +78,7 @@ public final class Camera2Recorder {
 
             @Override
             public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+                configureTransform(width, height);
             }
 
             @Override
@@ -116,34 +119,14 @@ public final class Camera2Recorder {
             sensorOrientation = so == null ? 90 : so;
             StreamConfigurationMap map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             if (map != null) {
-                videoSize = pick(map.getOutputSizes(MediaRecorder.class), 1920, 1080);
-                previewSize = pick(map.getOutputSizes(SurfaceTexture.class), 1280, 720);
+                videoSize = CameraSizes.chooseVideoSize(map.getOutputSizes(MediaRecorder.class));
+                previewSize = CameraSizes.choosePreviewSize(
+                        map.getOutputSizes(SurfaceTexture.class), videoSize);
             }
             manager.openCamera(cameraId, stateCallback, handler);
         } catch (CameraAccessException | SecurityException | IllegalArgumentException e) {
             fail("Camera would not open: " + e.getMessage());
         }
-    }
-
-    private static Size pick(Size[] sizes, int wantW, int wantH) {
-        if (sizes == null || sizes.length == 0) {
-            return new Size(wantW, wantH);
-        }
-        Size best = sizes[0];
-        long want = (long) wantW * wantH;
-        long bestScore = Long.MAX_VALUE;
-        for (Size s : sizes) {
-            long area = (long) s.getWidth() * s.getHeight();
-            if (s.getWidth() > wantW || s.getHeight() > wantH) {
-                continue;
-            }
-            long score = Math.abs(area - want);
-            if (score < bestScore) {
-                bestScore = score;
-                best = s;
-            }
-        }
-        return best;
     }
 
     private final CameraDevice.StateCallback stateCallback = new CameraDevice.StateCallback() {
@@ -196,6 +179,7 @@ public final class Camera2Recorder {
                 return;
             }
             st.setDefaultBufferSize(previewSize.getWidth(), previewSize.getHeight());
+            applyAspect();
             previewSurface = new Surface(st);
             recorderSurface = recorder.getSurface();
 
@@ -216,6 +200,7 @@ public final class Camera2Recorder {
                         builder.set(CaptureRequest.CONTROL_AE_MODE,
                                 CaptureRequest.CONTROL_AE_MODE_ON);
                         session.setRepeatingRequest(builder.build(), null, handler);
+                        configureTransform(textureView.getWidth(), textureView.getHeight());
                         recorder.start();
                         recording = true;
                         activity.runOnUiThread(listener::onRecordingStarted);
@@ -234,14 +219,66 @@ public final class Camera2Recorder {
         }
     }
 
-    private int orientationHint() {
-        int rotation = 0;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            rotation = activity.getDisplay() == null ? 0 : activity.getDisplay().getRotation();
-        } else {
-            rotation = ((WindowManager) activity.getSystemService(Context.WINDOW_SERVICE))
-                    .getDefaultDisplay().getRotation();
+    /** Called when the phone turns, so the preview follows the display. */
+    public void onDisplayChanged() {
+        applyAspect();
+        configureTransform(textureView.getWidth(), textureView.getHeight());
+    }
+
+    /**
+     * The view is sized to the recorded picture, never to the space available:
+     * a stretched preview is what "the camera looks weird" usually means.
+     */
+    private void applyAspect() {
+        if (!(textureView instanceof AutoFitTextureView) || previewSize == null) {
+            return;
         }
+        AutoFitTextureView view = (AutoFitTextureView) textureView;
+        int rotation = displayRotation();
+        if (rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_180) {
+            view.setAspectRatio(previewSize.getHeight(), previewSize.getWidth());
+        } else {
+            view.setAspectRatio(previewSize.getWidth(), previewSize.getHeight());
+        }
+    }
+
+    /**
+     * The camera buffer is in sensor orientation; the display is not. Rotate and
+     * scale it so the preview stands the right way up and still fills the view.
+     */
+    private void configureTransform(int viewWidth, int viewHeight) {
+        if (previewSize == null || viewWidth == 0 || viewHeight == 0) {
+            return;
+        }
+        int rotation = displayRotation();
+        Matrix matrix = new Matrix();
+        RectF viewRect = new RectF(0, 0, viewWidth, viewHeight);
+        float centerX = viewRect.centerX();
+        float centerY = viewRect.centerY();
+        if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) {
+            RectF bufferRect = new RectF(0, 0, previewSize.getHeight(), previewSize.getWidth());
+            bufferRect.offset(centerX - bufferRect.centerX(), centerY - bufferRect.centerY());
+            matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL);
+            float scale = Math.max((float) viewHeight / previewSize.getHeight(),
+                    (float) viewWidth / previewSize.getWidth());
+            matrix.postScale(scale, scale, centerX, centerY);
+            matrix.postRotate(90 * (rotation - 2), centerX, centerY);
+        } else if (rotation == Surface.ROTATION_180) {
+            matrix.postRotate(180, centerX, centerY);
+        }
+        textureView.setTransform(matrix);
+    }
+
+    private int displayRotation() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return activity.getDisplay() == null ? 0 : activity.getDisplay().getRotation();
+        }
+        return ((WindowManager) activity.getSystemService(Context.WINDOW_SERVICE))
+                .getDefaultDisplay().getRotation();
+    }
+
+    private int orientationHint() {
+        int rotation = displayRotation();
         int degrees = 0;
         switch (rotation) {
             case Surface.ROTATION_90:
