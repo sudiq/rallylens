@@ -154,22 +154,27 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         LinearLayout infoRow = new LinearLayout(this);
         infoRow.setOrientation(LinearLayout.HORIZONTAL);
         infoRow.setGravity(Gravity.CENTER_VERTICAL);
+        infoRow.setPadding(0, dp(8), 0, dp(2));
         inOut = new TextView(this);
         inOut.setTextSize(12f);
         inOut.setTextColor(MUTED);
-        inOut.setPadding(0, dp(8), 0, dp(2));
-        infoRow.addView(inOut, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        inOut.setSingleLine(true);
+        inOut.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        infoParams.rightMargin = dp(10);
+        infoRow.addView(inOut, infoParams);
         pictureButton = new Button(this);
-        pictureButton.setText("From picture");
+        pictureButton.setText("Picture");
         pictureButton.setTextSize(12f);
         pictureButton.setAllCaps(false);
         pictureButton.setTextColor(TEXT);
         pictureButton.setBackground(rounded(CARD, 10));
         pictureButton.setOnClickListener(v -> suggestFromPicture());
+        pictureButton.setPadding(dp(14), 0, dp(14), 0);
+        pictureButton.setMinWidth(dp(84));
         LinearLayout.LayoutParams picParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-        picParams.leftMargin = dp(8);
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
         infoRow.addView(pictureButton, picParams);
         root.addView(infoRow);
 
@@ -492,7 +497,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
 
     private void updateInOut() {
         String in = pendingStart >= 0 ? TimelineView.clock(pendingStart) : "—";
-        inOut.setText("In " + in + "   ·   Playhead " + TimelineView.clock(currentPlayhead)
+        inOut.setText("In " + in + "  ·  " + TimelineView.clock(currentPlayhead)
                 + "   ·   " + (clips.isEmpty() ? "no rallies yet" : clips.size() + " marked"));
     }
 
