@@ -75,6 +75,8 @@ public class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private volatile boolean busy;
     private boolean openingCamera;
+    /** A close is in flight: one screen transition, however many taps arrive. */
+    private boolean closing;
 
     /** How long the screen gets to finish turning landscape before the camera opens. */
     private static final long LANDSCAPE_SETTLE_MS = 400;
@@ -336,21 +338,28 @@ public class MainActivity extends Activity {
     }
 
     private void stopRecording() {
+        if (closing) {
+            return;
+        }
         ui.removeCallbacks(openCameraTask);
         openingCamera = false;
-        final Camera2Recorder closing = recorder;
+        final Camera2Recorder closingRecorder = recorder;
         // Drop our reference first: anything the old recorder says now is stale.
         recorder = null;
-        if (closing == null) {
+        closing = true;
+        stopButton.setEnabled(false);
+        if (closingRecorder == null) {
             afterRecordingClosed();
             return;
         }
         // Close the camera, then change the screen: the preview view must outlive
         // the surface it is showing, and the MP4 is only playable once closed.
-        closing.stop(this::afterRecordingClosed);
+        closingRecorder.stop(this::afterRecordingClosed);
     }
 
     private void afterRecordingClosed() {
+        closing = false;
+        stopButton.setEnabled(true);
         leaveLandscape();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         recordButton.setText("Record");
@@ -521,13 +530,20 @@ public class MainActivity extends Activity {
 
     /** Stopped before the camera ever opened: close anything it left open. */
     private void cancelOpening() {
+        if (closing) {
+            return;
+        }
         ui.removeCallbacks(openCameraTask);
         openingCamera = false;
-        final Camera2Recorder closing = recorder;
+        final Camera2Recorder closingRecorder = recorder;
         recorder = null;
         final File file = currentRecording;
         currentRecording = null;
+        closing = true;
+        stopButton.setEnabled(false);
         Runnable done = () -> {
+            closing = false;
+            stopButton.setEnabled(true);
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             leaveLandscape();
             if (file != null && file.exists() && file.length() > 0) {
@@ -543,10 +559,10 @@ public class MainActivity extends Activity {
                 say("Nothing was recorded.");
             }
         };
-        if (closing == null) {
+        if (closingRecorder == null) {
             done.run();
         } else {
-            closing.stop(done);
+            closingRecorder.stop(done);
         }
     }
 
