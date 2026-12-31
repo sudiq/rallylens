@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -59,6 +60,9 @@ public class MainActivity extends Activity {
     private Button importButton;
     private Button saveAllButton;
     private View previewHolder;
+    private TextView titleView;
+    private TextView subtitleView;
+    private View spacer;
 
     private Camera2Recorder recorder;
     private File currentRecording;
@@ -66,6 +70,12 @@ public class MainActivity extends Activity {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private volatile boolean busy;
+    private boolean openingCamera;
+
+    /** How long the screen gets to finish turning landscape before the camera opens. */
+    private static final long LANDSCAPE_SETTLE_MS = 400;
+
+    private final Runnable openCameraTask = this::openCamera;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -74,8 +84,8 @@ public class MainActivity extends Activity {
         //noinspection ResultOfMethodCallIgnored
         workDir.mkdirs();
         setContentView(buildUi());
-        statusView.setText("Record a match, or pick a video you already have. "
-                + "The app listens for ball strikes and cuts each rally out.");
+        statusView.setText("Point the phone at the court, or pick a video. "
+                + "Then mark the rallies and the app cuts them out.");
     }
 
     // Palette: dark court at night, one accent for the thing to press.
@@ -96,6 +106,7 @@ public class MainActivity extends Activity {
         title.setTextSize(30f);
         title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
         title.setTextColor(ACCENT);
+        titleView = title;
         root.addView(title);
 
         TextView subtitle = new TextView(this);
@@ -104,17 +115,18 @@ public class MainActivity extends Activity {
         subtitle.setTextSize(13f);
         subtitle.setTextColor(MUTED);
         subtitle.setPadding(0, dp(4), 0, dp(14));
+        subtitleView = subtitle;
         root.addView(subtitle);
 
         FrameLayout holder = new FrameLayout(this);
         holder.setBackgroundColor(Color.BLACK);
-        previewView = new TextureView(this);
+        previewView = new AutoFitTextureView(this);
         holder.addView(previewView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         holder.setVisibility(View.GONE);
         previewHolder = holder;
         root.addView(holder, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(200)));
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         recordButton = new Button(this);
         recordButton.setText("Record");
@@ -153,7 +165,8 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(6)));
 
         // A spacer keeps the buttons up top on a tall screen.
-        root.addView(new View(this), new LinearLayout.LayoutParams(
+        spacer = new View(this);
+        root.addView(spacer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         return root;
@@ -175,6 +188,9 @@ public class MainActivity extends Activity {
     private void onRecordClicked() {
         if (busy) {
             toast("Still working on the last one");
+            return;
+        }
+        if (openingCamera) {
             return;
         }
         if (recorder != null && recorder.isRecording()) {
@@ -233,8 +249,21 @@ public class MainActivity extends Activity {
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         currentRecording = new File(workDir, "match-" + stamp() + ".mp4");
+        // Filming is landscape: turn the screen first so what he frames, the
+        // preview, and the saved file all share one frame.
+        enterLandscape();
         previewHolder.setVisibility(View.VISIBLE);
         statusView.setText("Opening the camera…");
+        openingCamera = true;
+        ui.removeCallbacks(openCameraTask);
+        ui.postDelayed(openCameraTask, LANDSCAPE_SETTLE_MS);
+    }
+
+    private void openCamera() {
+        openingCamera = false;
+        if (currentRecording == null) {
+            return;
+        }
         recorder = new Camera2Recorder(this, previewView, new Camera2Recorder.Listener() {
             @Override
             public void onRecordingStarted() {
@@ -244,6 +273,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onError(String message) {
+                leaveLandscape();
                 previewHolder.setVisibility(View.GONE);
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 recordButton.setText("Record");
@@ -258,6 +288,9 @@ public class MainActivity extends Activity {
     }
 
     private void stopRecording() {
+        ui.removeCallbacks(openCameraTask);
+        openingCamera = false;
+        leaveLandscape();
         if (recorder != null) {
             recorder.stop();
             recorder = null;
@@ -381,7 +414,7 @@ public class MainActivity extends Activity {
     private static final long MIN_FREE_BYTES = 500L * 1024 * 1024;
     private static final long COMFORTABLE_FREE_BYTES = 4L * 1024 * 1024 * 1024;
 
-    private long freeBytes() {
+    long freeBytes() {
         try {
             return new StatFs(workDir.getAbsolutePath()).getAvailableBytes();
         } catch (RuntimeException e) {
@@ -398,8 +431,35 @@ public class MainActivity extends Activity {
         return String.format(Locale.UK, "%d:%02d", total / 60, total % 60);
     }
 
+    /** Turn the screen landscape for filming, either way round the phone is held. */
+    private void enterLandscape() {
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        // Filming is the preview: give it the whole screen, keep Stop in reach.
+        titleView.setVisibility(View.GONE);
+        subtitleView.setVisibility(View.GONE);
+        importButton.setVisibility(View.GONE);
+        spacer.setVisibility(View.GONE);
+    }
+
+    /** Hand rotation back to the phone once filming is over. */
+    private void leaveLandscape() {
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        titleView.setVisibility(View.VISIBLE);
+        subtitleView.setVisibility(View.VISIBLE);
+        importButton.setVisibility(View.VISIBLE);
+        spacer.setVisibility(View.VISIBLE);
+    }
+
     private static String stamp() {
         return new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.UK).format(new Date());
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (recorder != null) {
+            recorder.onDisplayChanged();
+        }
     }
 
     @Override
@@ -409,6 +469,8 @@ public class MainActivity extends Activity {
         if (recorder != null && recorder.isRecording()) {
             stopRecording();
         }
+        ui.removeCallbacks(openCameraTask);
+        openingCamera = false;
         super.onStop();
     }
 
