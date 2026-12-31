@@ -97,6 +97,35 @@ public class RecordOrientationTest {
                 null, Shadows.shadowOf((android.app.Activity) home).getNextStartedActivity());
     }
 
+    @Test
+    public void stoppingDuringOpeningKeepsFootageThatAlreadyExists() throws Exception {
+        ShadowApplication app = Shadows.shadowOf(RuntimeEnvironment.getApplication());
+        app.grantPermissions(android.Manifest.permission.CAMERA,
+                android.Manifest.permission.RECORD_AUDIO);
+
+        TestHome home = Robolectric.buildActivity(TestHome.class).setup().get();
+        Button record = findRecordButton(home.getWindow().getDecorView());
+        record.performClick();
+
+        // The camera got as far as writing a file before the stop landed.
+        java.io.File written = java.io.File.createTempFile("match", ".mp4");
+        java.io.FileOutputStream out = new java.io.FileOutputStream(written);
+        out.write(new byte[]{0, 0, 0, 24, 'f', 't', 'y', 'p'});
+        out.close();
+        Field current = MainActivity.class.getDeclaredField("currentRecording");
+        current.setAccessible(true);
+        current.set(home, written);
+
+        Field stopField = MainActivity.class.getDeclaredField("stopButton");
+        stopField.setAccessible(true);
+        ((Button) stopField.get(home)).performClick();
+
+        android.content.Intent started = Shadows.shadowOf((android.app.Activity) home).getNextStartedActivity();
+        assertEquals("his footage must not be thrown away",
+                written.getAbsolutePath(), started == null ? null
+                        : started.getStringExtra(EditorActivity.EXTRA_SOURCE));
+    }
+
     /** The real screen, with a disk that has room on it. */
     public static class TestHome extends MainActivity {
         @Override
