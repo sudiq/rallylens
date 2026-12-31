@@ -300,9 +300,14 @@ public class MainActivity extends Activity {
         if (currentRecording == null || !openingCamera) {
             return;
         }
-        recorder = new Camera2Recorder(this, previewView, new Camera2Recorder.Listener() {
+        final Camera2Recorder[] self = new Camera2Recorder[1];
+        self[0] = new Camera2Recorder(this, previewView, new Camera2Recorder.Listener() {
             @Override
             public void onRecordingStarted() {
+                if (recorder != self[0]) {
+                    // A callback from a recording that was already cancelled.
+                    return;
+                }
                 openingCamera = false;
                 stopButton.setText("Stop");
                 say("Recording. Prop the phone at the side of the court, whole court in frame.");
@@ -310,30 +315,42 @@ public class MainActivity extends Activity {
 
             @Override
             public void onError(String message) {
+                if (recorder != self[0]) {
+                    // Never let an old failure clear the recorder he is using now.
+                    return;
+                }
                 // The recorder has already closed its camera, session and thread.
                 openingCamera = false;
+                recorder = null;
                 leaveLandscape();
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 recordButton.setText("Record");
-                recorder = null;
                 say(message);
                 if (currentRecording != null && currentRecording.exists() && currentRecording.length() > 0) {
                     openEditor(currentRecording);
                 }
             }
         });
+        recorder = self[0];
         recorder.start(currentRecording);
     }
 
     private void stopRecording() {
         ui.removeCallbacks(openCameraTask);
         openingCamera = false;
-        // Close the camera before the preview disappears: the view must outlive
-        // the surface it is showing.
-        if (recorder != null) {
-            recorder.stop();
-            recorder = null;
+        final Camera2Recorder closing = recorder;
+        // Drop our reference first: anything the old recorder says now is stale.
+        recorder = null;
+        if (closing == null) {
+            afterRecordingClosed();
+            return;
         }
+        // Close the camera, then change the screen: the preview view must outlive
+        // the surface it is showing, and the MP4 is only playable once closed.
+        closing.stop(this::afterRecordingClosed);
+    }
+
+    private void afterRecordingClosed() {
         leaveLandscape();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         recordButton.setText("Record");
@@ -506,14 +523,31 @@ public class MainActivity extends Activity {
     private void cancelOpening() {
         ui.removeCallbacks(openCameraTask);
         openingCamera = false;
-        if (recorder != null) {
-            recorder.stop();
-            recorder = null;
-        }
+        final Camera2Recorder closing = recorder;
+        recorder = null;
+        final File file = currentRecording;
         currentRecording = null;
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        leaveLandscape();
-        say("Nothing was recorded.");
+        Runnable done = () -> {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            leaveLandscape();
+            if (file != null && file.exists() && file.length() > 0) {
+                // It had started after all: his footage is never thrown away.
+                currentRecording = file;
+                say("Saved " + file.getName() + ". Mark the rallies…");
+                openEditor(file);
+            } else {
+                if (file != null) {
+                    //noinspection ResultOfMethodCallIgnored
+                    file.delete();
+                }
+                say("Nothing was recorded.");
+            }
+        };
+        if (closing == null) {
+            done.run();
+        } else {
+            closing.stop(done);
+        }
     }
 
     private static String stamp() {
