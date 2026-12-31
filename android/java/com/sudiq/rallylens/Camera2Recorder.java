@@ -58,6 +58,13 @@ public final class Camera2Recorder {
     /** Set by stop() or by the first failure: nothing may open or configure after it. */
     private volatile boolean stopped;
     private volatile boolean failed;
+    /**
+     * Stopped is not the same as closed: teardown finalises the MP4. A caller
+     * waiting for the close must wait for that, not for the flag.
+     */
+    private final Object closeLock = new Object();
+    private final List<Runnable> closeCompletions = new ArrayList<>();
+    private boolean closed;
 
     public Camera2Recorder(Activity activity, TextureView textureView, Listener listener) {
         this.activity = activity;
@@ -355,25 +362,51 @@ public final class Camera2Recorder {
     /**
      * Close the camera on the camera thread - the same thread the callbacks run
      * on, so a stop cannot land in the middle of an open or a configure - and
-     * report back on the UI thread once everything is closed.
+     * report back on the UI thread once everything is closed, including the file.
+     *
+     * If a close is already in flight (a failure got there first), the caller is
+     * queued and told when that close finishes, never before: the recording is
+     * only playable once the recorder has been stopped.
      */
     public void stop(final Runnable onClosed) {
-        if (stopped) {
-            // Already closed or closing (a failure may have got there first).
-            // The caller still gets its completion, so a screen waiting on this
-            // close can never be stranded; the teardown itself still runs once.
+        synchronized (closeLock) {
             if (onClosed != null) {
-                activity.runOnUiThread(onClosed);
+                closeCompletions.add(onClosed);
             }
-            return;
+            if (closed) {
+                deliverCompletions();
+                return;
+            }
+            if (stopped) {
+                // A close is already in flight (a failure got there first). The
+                // completion stays queued and runs when that close finishes.
+                return;
+            }
+            stopped = true;
         }
-        stopped = true;
         runOnCameraThread(() -> {
             teardown();
-            if (onClosed != null) {
-                activity.runOnUiThread(onClosed);
-            }
+            markClosed();
         });
+    }
+
+    /** Teardown is done: the file is finalised, so waiting callers can go. */
+    private void markClosed() {
+        synchronized (closeLock) {
+            closed = true;
+        }
+        deliverCompletions();
+    }
+
+    private void deliverCompletions() {
+        List<Runnable> toRun;
+        synchronized (closeLock) {
+            toRun = new ArrayList<>(closeCompletions);
+            closeCompletions.clear();
+        }
+        for (Runnable done : toRun) {
+            activity.runOnUiThread(done);
+        }
     }
 
     /** Camera work runs in one place, so its resources have one owner at a time. */
@@ -460,13 +493,16 @@ public final class Camera2Recorder {
     }
 
     private void fail(final String message) {
-        if (failed || stopped) {
-            return;
+        synchronized (closeLock) {
+            if (failed || stopped) {
+                return;
+            }
+            failed = true;
+            stopped = true;
         }
-        failed = true;
-        stopped = true;
         runOnCameraThread(() -> {
             teardown();
+            markClosed();
             activity.runOnUiThread(() -> listener.onError(message));
         });
     }
