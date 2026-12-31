@@ -54,6 +54,9 @@ public final class Camera2Recorder {
     private int sensorOrientation;
     private boolean recording;
     private File pendingOutput;
+    /** Set by stop() or by the first failure: nothing may open or configure after it. */
+    private volatile boolean stopped;
+    private volatile boolean failed;
 
     public Camera2Recorder(Activity activity, TextureView textureView, Listener listener) {
         this.activity = activity;
@@ -66,6 +69,9 @@ public final class Camera2Recorder {
     }
 
     public void start(final File output) {
+        if (stopped) {
+            return;
+        }
         pendingOutput = output;
         thread = new HandlerThread("rallylens-camera");
         thread.start();
@@ -78,7 +84,7 @@ public final class Camera2Recorder {
 
             @Override
             public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
-                configureTransform(width, height);
+                configureTransform();
             }
 
             @Override
@@ -132,6 +138,11 @@ public final class Camera2Recorder {
     private final CameraDevice.StateCallback stateCallback = new CameraDevice.StateCallback() {
         @Override
         public void onOpened(CameraDevice camera) {
+            if (stopped) {
+                // He stopped, or the app went to the background, while the camera was opening.
+                camera.close();
+                return;
+            }
             device = camera;
             prepareRecorder();
         }
@@ -154,6 +165,9 @@ public final class Camera2Recorder {
     };
 
     private void prepareRecorder() {
+        if (stopped) {
+            return;
+        }
         try {
             File out = pendingOutput;
             recorder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -189,6 +203,13 @@ public final class Camera2Recorder {
             device.createCaptureSession(surfaces, new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession configured) {
+                    if (stopped) {
+                        try {
+                            configured.close();
+                        } catch (RuntimeException ignored) {
+                        }
+                        return;
+                    }
                     session = configured;
                     try {
                         CaptureRequest.Builder builder =
@@ -200,7 +221,7 @@ public final class Camera2Recorder {
                         builder.set(CaptureRequest.CONTROL_AE_MODE,
                                 CaptureRequest.CONTROL_AE_MODE_ON);
                         session.setRepeatingRequest(builder.build(), null, handler);
-                        configureTransform(textureView.getWidth(), textureView.getHeight());
+                        configureTransform();
                         recorder.start();
                         recording = true;
                         activity.runOnUiThread(listener::onRecordingStarted);
@@ -222,7 +243,18 @@ public final class Camera2Recorder {
     /** Called when the phone turns, so the preview follows the display. */
     public void onDisplayChanged() {
         applyAspect();
-        configureTransform(textureView.getWidth(), textureView.getHeight());
+        configureTransform();
+    }
+
+    /** Views belong to the UI thread; camera callbacks do not run there. */
+    private void onUiThread(Runnable work) {
+        activity.runOnUiThread(() -> {
+            try {
+                work.run();
+            } catch (RuntimeException ignored) {
+                // A preview that cannot be reshaped must never crash the screen.
+            }
+        });
     }
 
     /**
@@ -230,6 +262,10 @@ public final class Camera2Recorder {
      * a stretched preview is what "the camera looks weird" usually means.
      */
     private void applyAspect() {
+        onUiThread(this::applyAspectNow);
+    }
+
+    private void applyAspectNow() {
         if (!(textureView instanceof AutoFitTextureView) || previewSize == null) {
             return;
         }
@@ -246,7 +282,13 @@ public final class Camera2Recorder {
      * The camera buffer is in sensor orientation; the display is not. Rotate and
      * scale it so the preview stands the right way up and still fills the view.
      */
-    private void configureTransform(int viewWidth, int viewHeight) {
+    private void configureTransform() {
+        onUiThread(this::configureTransformNow);
+    }
+
+    private void configureTransformNow() {
+        int viewWidth = textureView.getWidth();
+        int viewHeight = textureView.getHeight();
         if (previewSize == null || viewWidth == 0 || viewHeight == 0) {
             return;
         }
@@ -270,11 +312,20 @@ public final class Camera2Recorder {
     }
 
     private int displayRotation() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return activity.getDisplay() == null ? 0 : activity.getDisplay().getRotation();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.view.Display display = activity.getDisplay();
+                if (display != null) {
+                    return display.getRotation();
+                }
+            }
+            WindowManager wm = (WindowManager) activity.getSystemService(Context.WINDOW_SERVICE);
+            android.view.Display fallback = wm == null ? null : wm.getDefaultDisplay();
+            return fallback == null ? Surface.ROTATION_0 : fallback.getRotation();
+        } catch (RuntimeException e) {
+            // No display attached (a background context): portrait is the safe read.
+            return Surface.ROTATION_0;
         }
-        return ((WindowManager) activity.getSystemService(Context.WINDOW_SERVICE))
-                .getDefaultDisplay().getRotation();
     }
 
     private int orientationHint() {
@@ -297,30 +348,44 @@ public final class Camera2Recorder {
     }
 
     public void stop() {
-        recording = false;
+        if (stopped) {
+            return;
+        }
+        stopped = true;
+        teardown();
+    }
+
+    /**
+     * Close everything exactly once: the session, the recorder (which finalises
+     * the MP4), the camera device, the surfaces and the camera thread. A camera
+     * left open locks the phone's camera until the app is killed.
+     */
+    private void teardown() {
         try {
             if (session != null) {
                 session.stopRepeating();
                 session.close();
-                session = null;
             }
         } catch (CameraAccessException | RuntimeException ignored) {
         }
-        try {
-            if (recorder != null) {
-                recorder.stop();
-            }
-        } catch (RuntimeException ignored) {
-            // stop() throws when nothing was captured; the file is then empty
-        }
-        releaseRecorder();
+        session = null;
+        // Finalise the MP4 first: recorder.stop() is what makes the file playable.
+        finishRecordingQuietly();
+        recording = false;
         if (device != null) {
-            device.close();
+            try {
+                device.close();
+            } catch (RuntimeException ignored) {
+            }
             device = null;
         }
         if (previewSurface != null) {
             previewSurface.release();
             previewSurface = null;
+        }
+        if (recorderSurface != null) {
+            recorderSurface.release();
+            recorderSurface = null;
         }
         if (thread != null) {
             thread.quitSafely();
@@ -353,6 +418,12 @@ public final class Camera2Recorder {
     }
 
     private void fail(String message) {
+        if (failed || stopped) {
+            return;
+        }
+        failed = true;
+        stopped = true;
+        teardown();
         activity.runOnUiThread(() -> listener.onError(message));
     }
 }
