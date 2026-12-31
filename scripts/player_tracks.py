@@ -152,7 +152,8 @@ def activity_mask(frames, cfg, keep_fraction=0.85):
 
 def player_state(per_frame, cfg):
     """How many confirmed players are on court, per frame."""
-    return [{"frame": fr["frame"], "players": len(fr["tracks"]), "cut": fr["cut"]}
+    return [{"frame": fr["frame"], "t": round(fr["frame"] / cfg.fps, 2),
+             "players": len(fr["tracks"]), "cut": fr["cut"]}
             for fr in per_frame]
 
 
@@ -244,8 +245,14 @@ def main():
     n = data.size // (cfg.width * cfg.height)
     frames = data[:n * cfg.width * cfg.height].reshape(n, cfg.height, cfg.width).astype(np.float32)
     per_frame = track_series(frames, cfg)
-    out = {"frames": n, "fps": cfg.fps,
-           "states": player_state(per_frame, cfg),
+    states = player_state(per_frame, cfg)
+    durations = []
+    for fr in per_frame:
+        for t in fr["tracks"]:
+            durations.append(round((t["last"] - t["first"] + 1) / cfg.fps, 2))
+    out = {"frames": n, "fps": cfg.fps, "config": cfg.__dict__,
+           "states": states,
+           "track_durations_s": sorted(durations, reverse=True)[:50],
            "spans": cues(per_frame, cfg)}
     text = json.dumps(out)
     if args.json:
