@@ -55,19 +55,15 @@ public class MainActivity extends Activity {
     private TextureView previewView;
     private TextView statusView;
     private ProgressBar progressBar;
-    private LinearLayout clipList;
     private Button recordButton;
     private Button importButton;
     private Button saveAllButton;
-    private TextView summaryView;
     private View previewHolder;
 
     private Camera2Recorder recorder;
     private File currentRecording;
     private File workDir;
 
-    private final List<File> clips = new ArrayList<>();
-    private final List<StrikeDetector.Rally> rallies = new ArrayList<>();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private volatile boolean busy;
 
@@ -156,38 +152,8 @@ public class MainActivity extends Activity {
         root.addView(progressBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(6)));
 
-        LinearLayout summaryRow = new LinearLayout(this);
-        summaryRow.setOrientation(LinearLayout.HORIZONTAL);
-        summaryRow.setPadding(0, dp(14), 0, dp(6));
-
-        summaryView = new TextView(this);
-        summaryView.setTextSize(15f);
-        summaryView.setTextColor(TEXT);
-        summaryView.setTypeface(summaryView.getTypeface(), android.graphics.Typeface.BOLD);
-        summaryView.setSingleLine(true);
-        summaryView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        summaryRow.addView(summaryView, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        saveAllButton = new Button(this);
-        saveAllButton.setText("Save all");
-        saveAllButton.setTextSize(13f);
-        saveAllButton.setAllCaps(false);
-        saveAllButton.setTextColor(ACCENT);
-        saveAllButton.setBackgroundColor(Color.TRANSPARENT);
-        saveAllButton.setVisibility(View.GONE);
-        saveAllButton.setOnClickListener(v -> saveAllToGallery());
-        summaryRow.addView(saveAllButton);
-
-        root.addView(summaryRow);
-
-        ScrollView scroll = new ScrollView(this);
-        clipList = new LinearLayout(this);
-        clipList.setOrientation(LinearLayout.VERTICAL);
-        clipList.setPadding(0, 0, 0, dp(24));
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.addView(clipList);
-        root.addView(scroll, new LinearLayout.LayoutParams(
+        // A spacer keeps the buttons up top on a tall screen.
+        root.addView(new View(this), new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         return root;
@@ -284,7 +250,7 @@ public class MainActivity extends Activity {
                 recorder = null;
                 statusView.setText(message);
                 if (currentRecording != null && currentRecording.exists() && currentRecording.length() > 0) {
-                    process(currentRecording);
+                    openEditor(currentRecording);
                 }
             }
         });
@@ -398,228 +364,8 @@ public class MainActivity extends Activity {
         startActivity(intent);
     }
 
-    // -------------------------------------------------------------- analysis
-
-    private void process(final File source) {
-        busy = true;
-        progressBar.setVisibility(View.VISIBLE);
-        progressBar.setProgress(0);
-        clearResults();
-        statusView.setText("Listening to the audio…");
-        new Thread(() -> {
-            try {
-                final StrikeDetector.Config cfg = new StrikeDetector.Config();
-                AudioAnalyzer.Result result = AudioAnalyzer.analyze(source, cfg, (fraction, label) -> {
-                    final int pct = Math.max(1, Math.min(40, (int) (fraction * 40)));
-                    ui.post(() -> {
-                        progressBar.setProgress(pct);
-                        statusView.setText(label + "…");
-                    });
-                });
-                if (!result.hasAudio || result.envDb.length == 0) {
-                    ui.post(() -> finishWith("That video has no audio track, so there are no strikes to find."));
-                    return;
-                }
-                final double durationS = result.durationUs > 0
-                        ? result.durationUs / 1_000_000.0 : result.envDb.length * cfg.frameMs / 1000.0;
-                final int[] strikes = StrikeDetector.findStrikes(result.envDb, cfg);
-                final List<StrikeDetector.Rally> found =
-                        StrikeDetector.groupRallies(strikes, cfg.frameMs, durationS, cfg);
-
-                final List<File> made = new ArrayList<>();
-                final List<StrikeDetector.Rally> kept = new ArrayList<>();
-                for (int i = 0; i < found.size(); i++) {
-                    final StrikeDetector.Rally rally = found.get(i);
-                    final int index = i + 1;
-                    File dest = new File(workDir, String.format(Locale.UK, "rally-%02d.mp4", index));
-                    try {
-                        ClipCutter.cut(source, rally.startS, rally.endS, dest);
-                        made.add(dest);
-                        kept.add(rally);
-                    } catch (IOException e) {
-                        // a clip that will not cut is skipped rather than failing the run
-                    }
-                    final int pct = 40 + (int) (55.0 * (i + 1) / Math.max(1, found.size()));
-                    ui.post(() -> {
-                        progressBar.setProgress(pct);
-                        statusView.setText("Cutting rally " + index + " of " + found.size());
-                    });
-                }
-                final int strikeCount = strikes.length;
-                ui.post(() -> showResults(source, kept, made, strikeCount, durationS));
-            } catch (Exception e) {
-                final String message = e.getMessage() == null ? e.toString() : e.getMessage();
-                ui.post(() -> finishWith("Could not process that video: " + message));
-            }
-        }).start();
-    }
-
-    private void showResults(File source, List<StrikeDetector.Rally> found,
-                             List<File> made, int strikeCount, double durationS) {
-        busy = false;
-        progressBar.setVisibility(View.GONE);
-        clips.clear();
-        clips.addAll(made);
-        rallies.clear();
-        rallies.addAll(found);
-
-        int longestHits = 0;
-        double longestS = 0;
-        for (StrikeDetector.Rally r : found) {
-            longestHits = Math.max(longestHits, r.strikes);
-            longestS = Math.max(longestS, r.lengthS());
-        }
-        summaryView.setText(made.isEmpty()
-                ? "No rallies found"
-                : made.size() + (made.size() == 1 ? " rally" : " rallies")
-                        + "  ·  " + strikeCount + " hits");
-        saveAllButton.setVisibility(made.isEmpty() ? View.GONE : View.VISIBLE);
-        statusView.setText(String.format(Locale.UK,
-                "%d min of video  ·  longest rally %d hits  ·  counts include bounces",
-                Math.max(1, Math.round(durationS / 60.0)), longestHits));
-
-        clipList.removeAllViews();
-        for (int i = 0; i < made.size(); i++) {
-            final File clip = made.get(i);
-            final StrikeDetector.Rally rally = rallies.get(i);
-            clipList.addView(clipCard(i + 1, clip, rally));
-        }
-        if (made.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText("No rallies found. Recording needs the ball strikes to be audible: "
-                    + "put the phone near the court, and check it was not muted.");
-            empty.setTextColor(MUTED);
-            empty.setPadding(dp(4), dp(16), dp(4), dp(8));
-            clipList.addView(empty);
-        }
-    }
-
-    /** One rally: a frame from the clip, the numbers, and a play button. */
-    private View clipCard(int number, File clip, StrikeDetector.Rally rally) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.HORIZONTAL);
-        card.setBackground(rounded(CARD, 14));
-        card.setPadding(dp(10), dp(10), dp(10), dp(10));
-        card.setGravity(Gravity.CENTER_VERTICAL);
-
-        ImageView thumb = new ImageView(this);
-        thumb.setBackgroundColor(0xFF0A0D11);
-        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        LinearLayout.LayoutParams thumbParams = new LinearLayout.LayoutParams(dp(88), dp(50));
-        thumbParams.rightMargin = dp(12);
-        card.addView(thumb, thumbParams);
-        loadThumbnail(clip, thumb);
-
-        LinearLayout text = new LinearLayout(this);
-        text.setOrientation(LinearLayout.VERTICAL);
-        TextView title = new TextView(this);
-        title.setText("Rally " + number);
-        title.setTextSize(16f);
-        title.setTextColor(TEXT);
-        title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
-        text.addView(title);
-        TextView detail = new TextView(this);
-        detail.setText(String.format(Locale.UK, "%s – %s  ·  %d hits",
-                clock(rally.startS), clock(rally.endS), rally.strikes));
-        detail.setTextSize(13f);
-        detail.setTextColor(MUTED);
-        detail.setSingleLine(true);
-        detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        text.addView(detail);
-        card.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button play = new Button(this);
-        play.setText("▶");
-        play.setTextSize(20f);
-        play.setPadding(dp(8), 0, dp(4), 0);
-        play.setMinWidth(0);
-        play.setMinimumWidth(0);
-        play.setTextColor(ACCENT);
-        play.setBackgroundColor(Color.TRANSPARENT);
-        play.setOnClickListener(v -> playClip(clip));
-        card.addView(play);
-
-        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cardParams.bottomMargin = dp(8);
-        card.setLayoutParams(cardParams);
-        return card;
-    }
-
-    /** A frame from the clip as its thumbnail, decoded off the UI thread. */
-    private void loadThumbnail(final File clip, final ImageView view) {
-        new Thread(() -> {
-            Bitmap frame = null;
-            MediaMetadataRetriever retriever = new MediaMetadataRetriever();
-            try {
-                retriever.setDataSource(clip.getAbsolutePath());
-                frame = retriever.getFrameAtTime(500_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-            } catch (RuntimeException ignored) {
-                // no frame: the card just shows the placeholder
-            } finally {
-                try {
-                    retriever.release();
-                } catch (RuntimeException | java.io.IOException ignored) {
-                }
-            }
-            if (frame != null) {
-                final Bitmap bitmap = frame;
-                ui.post(() -> view.setImageBitmap(bitmap));
-            }
-        }).start();
-    }
-
-    private void playClip(File clip) {
-        VideoView video = new VideoView(this);
-        MediaController controller = new MediaController(this);
-        video.setMediaController(controller);
-        controller.setAnchorView(video);
-        video.setVideoPath(clip.getAbsolutePath());
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(clip.getName())
-                .setView(video)
-                .setPositiveButton("Close", null)
-                .create();
-        dialog.setOnDismissListener(d -> video.stopPlayback());
-        dialog.show();
-        video.start();
-    }
-
-    private void saveAllToGallery() {
-        if (clips.isEmpty()) {
-            return;
-        }
-        final List<File> toSave = new ArrayList<>(clips);
-        new Thread(() -> {
-            int saved = 0;
-            String error = null;
-            for (int i = 0; i < toSave.size(); i++) {
-                File clip = toSave.get(i);
-                String name = String.format(Locale.UK, "RallyLens-%s-%02d.mp4", stamp(), i + 1);
-                try {
-                    GalleryExport.save(this, clip, name);
-                    saved++;
-                } catch (IOException | SecurityException e) {
-                    error = e.getMessage();
-                }
-            }
-            final int done = saved;
-            final String failure = error;
-            ui.post(() -> statusView.setText(failure == null
-                    ? "Saved " + done + " clips to Movies/RallyLens."
-                    : "Saved " + done + " clips; the rest failed: " + failure));
-        }).start();
-    }
-
     // ------------------------------------------------------------------ misc
 
-    private void clearResults() {
-        clips.clear();
-        rallies.clear();
-        clipList.removeAllViews();
-        summaryView.setText("");
-        saveAllButton.setVisibility(View.GONE);
-    }
 
     private void finishWith(String message) {
         busy = false;
