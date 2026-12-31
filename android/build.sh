@@ -41,7 +41,7 @@ echo "[2/8] resources"
 "$BT/aapt2" link -o build/unsigned.apk -I "$PLATFORM" \
     --manifest AndroidManifest.xml -R build/res.zip \
     --java build/gen --min-sdk-version 26 --target-sdk-version 34 \
-    --version-code 9 --version-name 0.3.6 --auto-add-overlay
+    --version-code 10 --version-name 0.3.7 --auto-add-overlay
 
 echo "[3/8] javac"
 find java build/gen -name '*.java' > build/sources.txt
