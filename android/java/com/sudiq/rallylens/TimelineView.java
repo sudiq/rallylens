@@ -116,6 +116,10 @@ public final class TimelineView extends View {
         invalidate();
     }
 
+    double playheadSeconds() {
+        return playheadS;
+    }
+
     public int selectedClip() {
         return selected;
     }
