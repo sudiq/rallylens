@@ -15,6 +15,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -107,6 +108,29 @@ public class RecorderLifecycleTest {
         recorder.stop(() -> closed[0]++);
         ShadowLooper.idleMainLooper();
         assertEquals("the later stop is still told the camera is closed", 2, closed[0]);
+    }
+
+    @Test
+    public void aStopDuringAFailureWaitsForTheCloseToFinish() throws Exception {
+        MainActivity home = Robolectric.buildActivity(MainActivity.class).setup().get();
+        Camera2Recorder recorder = new Camera2Recorder(home, previewOf(home), new RecordingListener());
+
+        // A failure got there first: stopped is set, teardown has not run yet.
+        Field stopped = Camera2Recorder.class.getDeclaredField("stopped");
+        stopped.setAccessible(true);
+        stopped.set(recorder, true);
+
+        final int[] closed = {0};
+        recorder.stop(() -> closed[0]++);
+        ShadowLooper.idleMainLooper();
+        assertEquals("the file is not finalised yet, so the screen must not move", 0, closed[0]);
+
+        // The close finishes (what the camera thread does after teardown).
+        Method markClosed = Camera2Recorder.class.getDeclaredMethod("markClosed");
+        markClosed.setAccessible(true);
+        markClosed.invoke(recorder);
+        ShadowLooper.idleMainLooper();
+        assertEquals("the waiting screen is told once the file is closed", 1, closed[0]);
     }
 
     @Test
