@@ -89,6 +89,25 @@ public class RecorderLifecycleTest {
     }
 
     @Test
+    public void stopReportsCompletionOnceAndOnlyOnTheUiThread() throws Exception {
+        MainActivity home = Robolectric.buildActivity(MainActivity.class).setup().get();
+        Camera2Recorder recorder = new Camera2Recorder(home, previewOf(home), new RecordingListener());
+        final int[] closed = {0};
+
+        Thread stopper = new Thread(() -> recorder.stop(() -> closed[0]++));
+        stopper.start();
+        stopper.join();
+        assertEquals("the screen must not be changed from the camera thread", 0, closed[0]);
+
+        ShadowLooper.idleMainLooper();
+        assertEquals("the camera is closed exactly once", 1, closed[0]);
+
+        recorder.stop(() -> closed[0]++);
+        ShadowLooper.idleMainLooper();
+        assertEquals("a second stop must not close anything twice", 1, closed[0]);
+    }
+
+    @Test
     public void thePreviewIsAViewTheRecorderCanDrive() throws Exception {
         MainActivity home = Robolectric.buildActivity(MainActivity.class).setup().get();
         assertTrue(previewOf(home) instanceof TextureView);
