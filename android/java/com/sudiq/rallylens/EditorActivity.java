@@ -66,8 +66,10 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     private Button playButton;
     private Button cutButton;
     private Button saveButton;
+    private Button pictureButton;
     private double pendingStart = -1;
     private boolean playing;
+    private boolean pictureRunning;
 
     /**
      * While it plays, the playhead has to move with it. Without this the
@@ -149,11 +151,27 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         tl.topMargin = dp(10);
         root.addView(timeline, tl);
 
+        LinearLayout infoRow = new LinearLayout(this);
+        infoRow.setOrientation(LinearLayout.HORIZONTAL);
+        infoRow.setGravity(Gravity.CENTER_VERTICAL);
         inOut = new TextView(this);
         inOut.setTextSize(12f);
         inOut.setTextColor(MUTED);
         inOut.setPadding(0, dp(8), 0, dp(2));
-        root.addView(inOut);
+        infoRow.addView(inOut, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        pictureButton = new Button(this);
+        pictureButton.setText("From picture");
+        pictureButton.setTextSize(12f);
+        pictureButton.setAllCaps(false);
+        pictureButton.setTextColor(TEXT);
+        pictureButton.setBackground(rounded(CARD, 10));
+        pictureButton.setOnClickListener(v -> suggestFromPicture());
+        LinearLayout.LayoutParams picParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+        picParams.leftMargin = dp(8);
+        infoRow.addView(pictureButton, picParams);
+        root.addView(infoRow);
 
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
@@ -280,7 +298,12 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                                 : suggestCopy.size() + " suggestions in grey. Tap the timeline, set in and out.");
                     });
                 } else {
-                    ui.post(() -> status.setText("That video has no sound: mark the rallies by eye."));
+                    // No usable sound: read the picture instead, which is the
+                    // whole point of the visual pass.
+                    ui.post(() -> {
+                        status.setText("No sound in this clip: reading the picture…");
+                        suggestFromPicture();
+                    });
                 }
             } catch (Exception e) {
                 ui.post(() -> status.setText("Could not read the sound: " + e.getMessage()));
@@ -309,6 +332,61 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
             }
         }
         ui.post(() -> timeline.setFrames(frames));
+    }
+
+    // --------------------------------------------------------------- picture
+
+    /**
+     * Marks up the timeline from the picture alone. Suggestions, never cuts:
+     * what he keeps is still his to choose.
+     */
+    private void suggestFromPicture() {
+        if (pictureRunning || source == null) {
+            return;
+        }
+        pictureRunning = true;
+        pictureButton.setEnabled(false);
+        status.setText("Reading the picture…");
+        final double wantedFps = 4.0;
+        new Thread(() -> {
+            VisualScanner.Result result = VisualScanner.scan(source, wantedFps,
+                    percent -> ui.post(() -> progress.setProgress(percent)));
+            ui.post(() -> {
+                pictureRunning = false;
+                pictureButton.setEnabled(true);
+                progress.setProgress(0);
+                if (result.motion.length == 0) {
+                    status.setText("Could not read this video's picture.");
+                    return;
+                }
+                VisualCut.Config config = new VisualCut.Config();
+                config.sampleRate = result.sampleRate;
+                List<VisualCut.Span> spans = VisualCut.points(result.motion, config);
+                List<TimelineView.Clip> suggested = new ArrayList<>();
+                for (VisualCut.Span span : spans) {
+                    suggested.add(new TimelineView.Clip(span.startS, span.endS));
+                }
+                timeline.setData(toTrace(result.motion), new ArrayList<>(), durationS);
+                timeline.setSuggestions(suggested);
+                status.setText(suggested.isEmpty()
+                        ? "Nothing stood out in the picture: mark the rallies yourself."
+                        : suggested.size() + " from the picture. Grey blocks; tap one to keep it.");
+            });
+        }).start();
+    }
+
+    /** The timeline draws a sound level, so the picture's movement is scaled to fit. */
+    private static float[] toTrace(float[] motion) {
+        float peak = 0.0001f;
+        for (float v : motion) {
+            peak = Math.max(peak, v);
+        }
+        float[] trace = new float[motion.length];
+        for (int i = 0; i < motion.length; i++) {
+            double norm = Math.min(1.0, Math.sqrt(Math.max(0, motion[i]) / peak));
+            trace[i] = (float) (-70 + 60 * norm);
+        }
+        return trace;
     }
 
     // ---------------------------------------------------------------- actions
