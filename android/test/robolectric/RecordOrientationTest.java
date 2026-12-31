@@ -64,6 +64,39 @@ public class RecordOrientationTest {
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, home.getRequestedOrientation());
     }
 
+    @Test
+    public void stoppingWhileTheCameraIsStillOpeningCancelsCleanly() throws Exception {
+        ShadowApplication app = Shadows.shadowOf(RuntimeEnvironment.getApplication());
+        app.grantPermissions(android.Manifest.permission.CAMERA,
+                android.Manifest.permission.RECORD_AUDIO);
+
+        TestHome home = Robolectric.buildActivity(TestHome.class).setup().get();
+        Button record = findRecordButton(home.getWindow().getDecorView());
+        record.performClick();
+
+        Field stopField = MainActivity.class.getDeclaredField("stopButton");
+        stopField.setAccessible(true);
+        ((Button) stopField.get(home)).performClick();
+
+        Field normalField = MainActivity.class.getDeclaredField("normalLayer");
+        normalField.setAccessible(true);
+        Field filmingField = MainActivity.class.getDeclaredField("filmingLayer");
+        filmingField.setAccessible(true);
+        Field statusField = MainActivity.class.getDeclaredField("statusView");
+        statusField.setAccessible(true);
+
+        assertEquals("the filming screen goes away",
+                View.GONE, ((View) filmingField.get(home)).getVisibility());
+        assertEquals("the home screen comes back",
+                View.VISIBLE, ((View) normalField.get(home)).getVisibility());
+        assertEquals("rotation goes back to the phone",
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, home.getRequestedOrientation());
+        assertEquals("Nothing was recorded.",
+                ((android.widget.TextView) statusField.get(home)).getText().toString());
+        assertEquals("no editor for a recording that never happened",
+                null, Shadows.shadowOf((android.app.Activity) home).getNextStartedActivity());
+    }
+
     /** The real screen, with a disk that has room on it. */
     public static class TestHome extends MainActivity {
         @Override
