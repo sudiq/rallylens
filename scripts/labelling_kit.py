@@ -133,17 +133,29 @@ def nearest(poses, t, radius=2):
     return None
 
 
+MIN_VISIBILITY = 0.3
+
+
 def arm_speed(poses, t):
+    """Image units per second, or None when the arms are not visible enough to say.
+
+    A missing observation is not the same as a still player, and landmarks with
+    near-zero visibility are noise rather than a position.
+    """
     a = nearest(poses, t - 0.2)
     b = nearest(poses, t + 0.2)
     if a is None or b is None:
-        return 0.0
+        return None
     pa, pb = poses[a], poses[b]
+    for p in (pa, pb):
+        for i in (13, 14, 15, 16):
+            if p[i][2] < MIN_VISIBILITY:
+                return None
     return sum(((pa[i][0] - pb[i][0]) ** 2 + (pa[i][1] - pb[i][1]) ** 2) ** 0.5
                for i in (13, 14, 15, 16)) / 0.4
 
 
-def crop(img, landmarks, margin=1.9):
+def crop(img, landmarks, margin=1.9, rotate="none"):
     import cv2
     h, w = img.shape[:2]
     xs = [p[0] * w for p in landmarks]
@@ -157,9 +169,12 @@ def crop(img, landmarks, margin=1.9):
     patch = img[b:d, a:c]
     if patch.size == 0:
         return None
-    # Phone footage is often stored turned; counter-clockwise stands it up.
-    if h > w:
+    # Turning is a property of the file, not of its shape: a genuinely portrait
+    # clip must not be turned just because it is taller than it is wide.
+    if rotate == "ccw":
         patch = cv2.rotate(patch, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    elif rotate == "cw":
+        patch = cv2.rotate(patch, cv2.ROTATE_90_CLOCKWISE)
     return patch
 
 
@@ -170,6 +185,10 @@ def main():
     ap.add_argument("duration", type=float)
     ap.add_argument("out_dir")
     ap.add_argument("--per-sheet", type=int, default=5)
+    ap.add_argument("--rotate", choices=("none", "auto", "cw", "ccw"), default="none",
+                    help="turn frames before cropping; auto reads the file's rotation tag")
+    ap.add_argument("--manual", default=None,
+                    help="CSV of extra times to include (events the detector missed), one per line")
     args = ap.parse_args()
 
     model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -182,11 +201,30 @@ def main():
 
     import cv2
 
+    rotate = args.rotate
+    if rotate == "auto":
+        try:
+            probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                                    "-show_entries", "stream_side_data=rotation",
+                                    "-of", "csv=p=0", args.video],
+                                   capture_output=True, text=True, check=True).stdout
+            rotate = "ccw" if "-90" in probe or "270" in probe else "cw" if "90" in probe else "none"
+        except Exception:
+            rotate = "none"
+
     os.makedirs(args.out_dir, exist_ok=True)
     wav = os.path.join(args.out_dir, "audio.f32")
     samples = extract_audio(args.video, wav)
     times = [t for t in impacts(envelope(samples)) if args.start <= t <= args.start + args.duration]
-    print(f"{len(times)} impacts in {args.start:.0f}-{args.start + args.duration:.0f}s")
+    print(f"{len(times)} detected impacts in {args.start:.0f}-{args.start + args.duration:.0f}s")
+    # The detector is a hint generator: anything it missed has to be addable by hand.
+    if args.manual:
+        with open(args.manual) as fh:
+            extra = [float(line.strip().split(",")[0]) for line in fh
+                     if line.strip() and not line.startswith("t")]
+        before = len(times)
+        times = sorted(times + [t for t in extra if args.start <= t <= args.start + args.duration])
+        print(f"{len(times) - before} manual times added")
 
     paths = frames(args.video, args.start, args.duration, os.path.join(args.out_dir, "frames"))
     poses = pose_over(paths, model_path)
@@ -196,8 +234,10 @@ def main():
     rows = []
     for n, t in enumerate(times, start=1):
         idx = nearest(poses, t - args.start)
+        speed = arm_speed(poses, t - args.start)
         row = {"n": n, "t": round(float(t), 2), "pose": "yes" if idx is not None else "no",
-               "crop": "", "wrist_vis": "", "arm_speed": round(arm_speed(poses, t - args.start), 2),
+               "crop": "", "wrist_vis": "",
+               "arm_speed": "" if speed is None else round(speed, 2),
                "label": ""}
         if idx is not None:
             p = poses[idx]
@@ -222,21 +262,25 @@ def main():
     for sheet in range(0, len(rows), args.per_sheet):
         strips = []
         for r in rows[sheet:sheet + args.per_sheet]:
-            idx = nearest(poses, r["t"] - args.start)
             cells = []
             for offset in (-0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3):
-                j = nearest(poses, r["t"] + offset - args.start, radius=1) if idx is not None else None
-                j = j if j is not None else min(len(paths) - 1, max(0, int(round((r["t"] + offset - args.start) * FPS))))
-                img = cv2.imread(paths[j])
-                patch = crop(img, poses[j]) if poses[j] else None
+                # The exact frame for this offset, never the nearest one repeated:
+                # two cells showing the same picture at different times is a lie
+                # about what the player was doing.
+                j = int(round((r["t"] + offset - args.start) * FPS))
+                patch = None
+                if 0 <= j < len(paths) and poses[j]:
+                    patch = crop(cv2.imread(paths[j]), poses[j], rotate=rotate)
                 if patch is None:
                     patch = np.zeros((240, 180, 3), np.uint8)
+                    cv2.putText(patch, "no frame", (30, 120), cv2.FONT_HERSHEY_SIMPLEX,
+                                0.5, (90, 90, 90), 1)
                 patch = cv2.resize(patch, (180, 240))
                 cv2.putText(patch, f"{offset:+.1f}", (4, 14), cv2.FONT_HERSHEY_SIMPLEX,
                             0.4, (0, 255, 0), 1)
                 cells.append(patch)
             strip = np.hstack(cells)
-            cv2.putText(strip, f"#{r['n']} t={r['t']:.1f}s vis={r['wrist_vis']} sp={r['arm_speed']}",
+            cv2.putText(strip, f"#{r['n']} t={r['t']:.1f}s vis={r['wrist_vis']} sp={r['arm_speed'] or 'unknown'}",
                         (6, 236), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 2)
             strips.append(strip)
         if strips:
