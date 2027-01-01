@@ -4,15 +4,6 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# This tree carries the pose detector, which needs the ML Kit dependency to
-# compile and to run. Gradle is the build that bundles it; this script would
-# produce an APK with the switch but no model behind it.
-if [ -f java/com/sudiq/rallylens/PoseScanner.java ]; then
-  echo "This tree needs Gradle: RALLYLENS_STOREPASS=... gradle assembleRelease" >&2
-  echo "build.sh is kept for the plain line without the pose dependency." >&2
-  exit 2
-fi
-
 : "${ANDROID_HOME:=/tmp/toolchain/sdk}"
 : "${JAVA_HOME:=$(ls -d /tmp/toolchain/dl/jdk-17* | head -1)}"
 BT="$ANDROID_HOME/build-tools/34.0.0"
@@ -47,19 +38,10 @@ PY2
 
 echo "[2/8] resources"
 "$BT/aapt2" compile --dir res -o build/res.zip
-# Gradle owns the namespace now, so the manifest no longer carries a package
-# attribute. aapt2 still needs one, so put it back into a build copy.
-python3 - build/AndroidManifest.xml <<'PYM'
-import sys
-s = open('AndroidManifest.xml').read()
-s = s.replace('<manifest', '<manifest package="com.sudiq.rallylens"', 1)
-open(sys.argv[1], 'w').write(s)
-PYM
-
 "$BT/aapt2" link -o build/unsigned.apk -I "$PLATFORM" \
-    --manifest build/AndroidManifest.xml -R build/res.zip \
+    --manifest AndroidManifest.xml -R build/res.zip \
     --java build/gen --min-sdk-version 26 --target-sdk-version 34 \
-    --version-code 23 --version-name 0.4.5 --auto-add-overlay
+    --version-code 28 --version-name 0.3.22 --auto-add-overlay
 
 echo "[3/8] javac"
 find java build/gen -name '*.java' > build/sources.txt
