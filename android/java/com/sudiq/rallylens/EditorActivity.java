@@ -23,7 +23,9 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.widget.VideoView;
+import android.graphics.SurfaceTexture;
+import android.view.Surface;
+import android.view.TextureView;
 
 import java.io.File;
 import java.io.IOException;
@@ -67,7 +69,12 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     private float[] loudness;
     private List<Double> hitTimes = new ArrayList<>();
 
-    private VideoView video;
+    private TextureView video;
+    private MediaPlayer player;
+    /** Turn asked for with the rotate button, on top of the file's own hint. */
+    private int userRotation = 0;
+    private final List<TimelineView.Clip> suggestions = new ArrayList<>();
+    private final List<Double> cutSeconds = new ArrayList<>();
     private TimelineView timeline;
     private TextView status;
     private TextView summary;
@@ -77,6 +84,8 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     private Button playButton;
     private Button cutButton;
     private Button saveButton;
+    private Button suggestButton;
+    private Button rotateButton;
     private Button pictureButton;
     private double pendingStart = -1;
     private boolean playing;
@@ -92,7 +101,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
             if (!playing || video == null) {
                 return;
             }
-            currentPlayhead = video.getCurrentPosition() / 1000.0;
+            currentPlayhead = positionMs() / 1000.0;
             timeline.setPlayhead(currentPlayhead);
             updateInOut();
             ui.postDelayed(this, 100);
@@ -137,7 +146,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         root.addView(title);
 
         TextView hint = new TextView(this);
-        hint.setText("Tap the timeline to scrub. Set in, set out. The yellow ticks are likely hits.");
+        hint.setText("Tap the timeline to scrub. Rally start and Rally end. The yellow ticks are likely hits.");
         hint.setTextSize(12f);
         hint.setTextColor(MUTED);
         hint.setPadding(0, dp(3), 0, dp(10));
@@ -145,7 +154,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
 
         FrameLayout videoHolder = new FrameLayout(this);
         videoHolder.setBackgroundColor(Color.BLACK);
-        video = new VideoView(this);
+        video = new TextureView(this);
         // Centre the picture in its box: a portrait clip pinned to the top left
         // of a wide holder is what "the video looks weird" was.
         FrameLayout.LayoutParams videoParams = new FrameLayout.LayoutParams(
@@ -201,9 +210,9 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         row2.setPadding(0, dp(8), 0, 0);
-        row2.addView(button("Set in", () -> setIn(), 1f, CARD, TEXT));
-        row2.addView(button("Set out", () -> setOut(), 1f, CARD, TEXT));
-        row2.addView(button("Delete", () -> deleteSelected(), 1f, CARD, MUTED));
+        row2.addView(button("Rally start", this::setIn, 1f, CARD, TEXT));
+        row2.addView(button("Rally end", this::setOut, 1f, CARD, TEXT));
+        row2.addView(button("Delete rally", this::deleteSelected, 1f, CARD, MUTED));
         root.addView(row2);
 
         summary = new TextView(this);
@@ -235,6 +244,16 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         row3.addView(saveButton);
         root.addView(row3);
 
+        LinearLayout row4 = new LinearLayout(this);
+        row4.setOrientation(LinearLayout.HORIZONTAL);
+        row4.setPadding(0, dp(8), 0, 0);
+        suggestButton = button("Cut all suggestions", this::cutSuggestions, 1.5f, CARD, ACCENT);
+        suggestButton.setEnabled(false);
+        rotateButton = button("Rotate picture", this::rotatePicture, 1f, CARD, TEXT);
+        row4.addView(suggestButton);
+        row4.addView(rotateButton);
+        root.addView(row4);
+
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         results = new LinearLayout(this);
@@ -265,38 +284,30 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     // ------------------------------------------------------------- media load
 
     private void loadMedia() {
-        video.setVideoPath(source.getAbsolutePath());
-        MediaController controller = new MediaController(this);
-        controller.setAnchorView(video);
-        video.setMediaController(controller);
-        video.setOnPreparedListener(mp -> {
-            // The player's own answer is wrong often enough on long files (a
-            // 30 minute recording came back as one second) that the file's
-            // metadata gets the final say.
-            durationS = resolveDuration(mp.getDuration() / 1000.0, source);
-            // Our own recordings are written upright, so turning the view again
-            // would tip them over. An imported file may carry a rotation hint
-            // the player ignores, so only imports get the view turned.
-            // VideoView ignores the file's rotation hint, so the view has to be
-        // turned here using the hint the file itself carries.
-        applyVideoRotation(rotationOf(source));
-            if (durationS <= 0.5) {
-                status.setText("Could not read this video's length. If it was just recorded, "
-                        + "give it a moment and open it again.");
+        video.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(SurfaceTexture st, int width, int height) {
+                openPlayer(new Surface(st));
             }
-            timeline.setPlayhead(0);
-            updateInOut();
-            updateSummary();
-            loadAnalysis();
+
+            @Override
+            public void onSurfaceTextureSizeChanged(SurfaceTexture st, int width, int height) {
+                applyVideoRotation(rotationDeg);
+            }
+
+            @Override
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+                releasePlayer();
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(SurfaceTexture st) {
+            }
         });
-        video.setOnCompletionListener(mp -> {
-            playing = false;
-            ui.removeCallbacks(followPlayback);
-            playButton.setText("Play");
-            currentPlayhead = durationS;
-            timeline.setPlayhead(currentPlayhead);
-            updateInOut();
-        });
+        if (video.isAvailable()) {
+            openPlayer(new Surface(video.getSurfaceTexture()));
+        }
     }
 
     /** Skip the sound pass: the rallies can be marked by eye, and the decode stops. */
@@ -371,6 +382,92 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
      * recording made with the phone held upright played sideways. Turn the
      * view, and swap its width and height so the picture is not cropped.
      */
+    private void openPlayer(Surface surface) {
+        releasePlayer();
+        try {
+            player = new MediaPlayer();
+            player.setSurface(surface);
+            player.setDataSource(source.getAbsolutePath());
+            player.setOnPreparedListener(mp -> {
+                // The player's own answer is wrong often enough on long files (a
+                // 30 minute recording came back as one second) that the file's
+                // metadata gets the final say.
+                durationS = resolveDuration(mp.getDuration() / 1000.0, source);
+                applyVideoRotation(rotationOf(source) + userRotation);
+                if (durationS <= 0.5) {
+                    status.setText("Could not read this video's length. If it was just recorded, "
+                            + "give it a moment and open it again.");
+                }
+                timeline.setPlayhead(0);
+                updateInOut();
+                updateSummary();
+                loadAnalysis();
+            });
+            player.setOnCompletionListener(mp -> {
+                playing = false;
+                ui.removeCallbacks(followPlayback);
+                playButton.setText("Play");
+                currentPlayhead = durationS;
+                timeline.setPlayhead(currentPlayhead);
+                updateInOut();
+            });
+            player.prepareAsync();
+        } catch (IOException | RuntimeException e) {
+            status.setText("Could not open this video: " + e.getMessage());
+        }
+    }
+
+    private void releasePlayer() {
+        if (player != null) {
+            try {
+                player.release();
+            } catch (RuntimeException ignored) {
+            }
+            player = null;
+        }
+    }
+
+    /** Set by a test to report a position without a real player. */
+    int testPositionMs = -1;
+
+    private int positionMs() {
+        if (testPositionMs >= 0) {
+            return testPositionMs;
+        }
+        try {
+            return player != null ? player.getCurrentPosition() : 0;
+        } catch (IllegalStateException e) {
+            return 0;
+        }
+    }
+
+    private void pausePlayer() {
+        try {
+            if (player != null) {
+                player.pause();
+            }
+        } catch (IllegalStateException ignored) {
+        }
+    }
+
+    private void startPlayer() {
+        try {
+            if (player != null) {
+                player.start();
+            }
+        } catch (IllegalStateException ignored) {
+        }
+    }
+
+    private void seekPlayerMs(int ms) {
+        try {
+            if (player != null) {
+                player.seekTo(ms);
+            }
+        } catch (IllegalStateException ignored) {
+        }
+    }
+
     private void applyVideoRotation(int degrees) {
         rotationDeg = normaliseRotation(degrees);
         if (video == null) {
@@ -431,9 +528,12 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                         hitTimes = hitCopy;
                         timeline.setData(loudness, hitTimes, durationS);
                         timeline.setSuggestions(suggestCopy);
+                        suggestions.clear();
+                        suggestions.addAll(suggestCopy);
+                        updateSuggestButton();
                         status.setText(suggestCopy.isEmpty()
                                 ? "No automatic suggestions: mark the rallies yourself."
-                                : suggestCopy.size() + " suggestions in grey. Tap the timeline, set in and out.");
+                                : suggestCopy.size() + " suggestions in grey. Tap the timeline, then Rally start and Rally end.");
                     });
                 } else {
                     // No usable sound. The picture pass exists, but it never
@@ -535,6 +635,9 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                 }
                 timeline.setData(toTrace(result.motion), new ArrayList<>(), durationS);
                 timeline.setSuggestions(suggested);
+                suggestions.clear();
+                suggestions.addAll(suggested);
+                updateSuggestButton();
                 status.setText(suggested.isEmpty()
                         ? "Nothing stood out in the picture: mark the rallies yourself."
                         : suggested.size() + " from the picture. Grey blocks; tap one to keep it.");
@@ -560,13 +663,13 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
 
     private void togglePlay() {
         if (playing) {
-            video.pause();
+            pausePlayer();
             playing = false;
             ui.removeCallbacks(followPlayback);
             playButton.setText("Play");
         } else {
             seekTo(currentPlayhead);
-            video.start();
+            startPlayer();
             playing = true;
             playButton.setText("Pause");
             ui.removeCallbacks(followPlayback);
@@ -608,7 +711,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     private void seekTo(double seconds) {
         currentPlayhead = Math.max(0, Math.min(durationS, seconds));
         timeline.setPlayhead(currentPlayhead);
-        video.seekTo((int) (currentPlayhead * 1000));
+        seekPlayerMs((int) (currentPlayhead * 1000));
         updateInOut();
     }
 
@@ -663,28 +766,77 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                 + "   ·   " + (clips.isEmpty() ? "no rallies yet" : clips.size() + " marked"));
     }
 
+    private void updateSuggestButton() {
+        if (suggestButton == null) {
+            return;
+        }
+        int n = suggestions.size();
+        suggestButton.setText(n == 0 ? "Cut all suggestions" : "Cut all " + n + " suggestions");
+        suggestButton.setEnabled(n > 0);
+    }
+    private void rotatePicture() {
+        userRotation = (userRotation + 90) % 360;
+        applyVideoRotation(rotationOf(source) + userRotation);
+        toast("Picture turned " + rotationDeg + "° · clips cut now keep this turn");
+    }
     private void cutAll() {
-        if (clips.isEmpty()) {
+        cutList(new ArrayList<>(clips), "rally");
+    }
+    private void cutSuggestions() {
+        if (suggestions.isEmpty()) {
+            toast("No suggestions to cut");
+            return;
+        }
+        cutList(new ArrayList<>(suggestions), "suggestion");
+    }
+    private double estimateBytes(List<TimelineView.Clip> list) {
+        double span = 0;
+        for (TimelineView.Clip c : list) {
+            span += Math.max(0, c.endS - c.startS);
+        }
+        double perSecond = durationS > 0 ? source.length() / durationS : 0;
+        return span * perSecond;
+    }
+    private static String mb(double bytes) {
+        if (bytes >= 1024.0 * 1024.0 * 1024.0) {
+            return String.format(Locale.UK, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+        }
+        return String.format(Locale.UK, "%.0f MB", bytes / (1024.0 * 1024.0));
+    }
+    private void cutList(List<TimelineView.Clip> toCut, String noun) {
+        if (toCut.isEmpty()) {
             toast("Mark a rally first");
+            return;
+        }
+        File dir = new File(getExternalFilesDir(null), "rallylens");
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        double estimate = estimateBytes(toCut);
+        long free = dir.getUsableSpace();
+        if (estimate > free * 0.9) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Not enough room")
+                    .setMessage("These " + toCut.size() + " " + noun + "s need about " + mb(estimate)
+                            + " and the phone has " + mb(free) + " free. Nothing was cut.")
+                    .setPositiveButton("OK", null)
+                    .show();
             return;
         }
         progress.setVisibility(View.VISIBLE);
         progress.setProgress(0);
         cutButton.setEnabled(false);
         cut.clear();
+        cutSeconds.clear();
         results.removeAllViews();
-        final List<TimelineView.Clip> toCut = new ArrayList<>(clips);
         new Thread(() -> {
-            File dir = new File(getExternalFilesDir(null), "rallylens");
-            //noinspection ResultOfMethodCallIgnored
-            dir.mkdirs();
             for (int i = 0; i < toCut.size(); i++) {
                 TimelineView.Clip c = toCut.get(i);
                 final int number = i + 1;
                 File out = new File(dir, String.format(Locale.UK, "rally-%02d.mp4", number));
                 try {
-                    ClipCutter.cut(source, c.startS, c.endS, out);
+                    double seconds = ClipCutter.cut(source, c.startS, c.endS, out, rotationDeg);
                     cut.add(out);
+                    cutSeconds.add(seconds);
                 } catch (IOException e) {
                     final String message = e.getMessage();
                     ui.post(() -> toast("Clip " + number + " failed: " + message));
@@ -700,18 +852,55 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         progress.setVisibility(View.GONE);
         cutButton.setEnabled(true);
         saveButton.setEnabled(!cut.isEmpty());
+        refreshResults();
+        double bytes = 0;
+        for (File f : cut) {
+            bytes += f.length();
+        }
+        toast(cut.size() + (cut.size() == 1 ? " clip cut · " : " clips cut · ") + mb(bytes));
+    }
+    private void refreshResults() {
         results.removeAllViews();
         for (int i = 0; i < cut.size(); i++) {
+            final int index = i;
             final File f = cut.get(i);
-            TextView row = new TextView(this);
-            row.setText("Rally " + (i + 1) + "  ·  " + (f.length() / 1024) + " KB");
-            row.setTextColor(TEXT);
-            row.setTextSize(13f);
-            row.setPadding(dp(4), dp(8), dp(4), dp(8));
-            row.setOnClickListener(v -> playFile(f));
+            double seconds = i < cutSeconds.size() ? cutSeconds.get(i) : 0;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView label = new TextView(this);
+            label.setText("Rally " + (i + 1) + "  ·  " + TimelineView.clock(seconds)
+                    + "  ·  " + mb(f.length()));
+            label.setTextColor(TEXT);
+            label.setTextSize(13f);
+            label.setPadding(dp(4), dp(8), dp(4), dp(8));
+            label.setOnClickListener(v -> playFile(f));
+            Button drop = new Button(this);
+            drop.setText("Delete");
+            drop.setAllCaps(false);
+            drop.setTextSize(12f);
+            drop.setTextColor(MUTED);
+            drop.setBackground(rounded(CARD, 10));
+            drop.setOnClickListener(v -> removeCut(index));
+            row.addView(label, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(drop, new LinearLayout.LayoutParams(dp(84), dp(38)));
             results.addView(row);
         }
-        toast(cut.size() + " clips cut");
+    }
+    private void removeCut(int index) {
+        if (index < 0 || index >= cut.size()) {
+            return;
+        }
+        File f = cut.remove(index);
+        if (index < cutSeconds.size()) {
+            cutSeconds.remove(index);
+        }
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+        saveButton.setEnabled(!cut.isEmpty());
+        refreshResults();
+        toast("Clip deleted");
     }
 
     private void playFile(File f) {
@@ -751,6 +940,9 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         hitTimes = hits;
         timeline.setData(loudnessDb, hits, duration);
         timeline.setSuggestions(suggested);
+        suggestions.clear();
+        suggestions.addAll(suggested);
+        updateSuggestButton();
         clips.clear();
         clips.addAll(marked);
         timeline.setClips(clips);
@@ -759,17 +951,20 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         timeline.setPlayhead(currentPlayhead);
         updateSummary();
         updateInOut();
-        status.setText("3 suggestions in grey. Tap the timeline, set in and out.");
+        status.setText("3 suggestions in grey. Tap the timeline, then Rally start and Rally end.");
     }
 
     @Override
+    protected void onDestroy() {
+        releasePlayer();
+        super.onDestroy();
+    }
+
     protected void onStop() {
         // Nothing should keep ticking once the screen is gone.
         playing = false;
         ui.removeCallbacks(followPlayback);
-        if (video != null) {
-            video.pause();
-        }
+        pausePlayer();
         super.onStop();
     }
 
@@ -779,7 +974,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     public void onSeek(double seconds) {
         currentPlayhead = seconds;
         timeline.setPlayhead(currentPlayhead);
-        video.seekTo((int) (seconds * 1000));
+        seekPlayerMs((int) (seconds * 1000));
         updateInOut();
     }
 
