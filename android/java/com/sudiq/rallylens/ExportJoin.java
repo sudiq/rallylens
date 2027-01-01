@@ -15,9 +15,14 @@ import java.util.List;
  * compressed samples. Nothing is decoded or re-encoded, so the picture is
  * exactly what the camera wrote and the join runs at disk speed.
  *
- * Every span starts at a sync frame (the same rule ClipCutter follows), so the
- * result is a valid file. Timestamps are rebased span by span, and audio is
- * copied against the same span boundaries so the two tracks stay in step.
+ * Two extractors, one per track. Selecting a track on Android's MediaExtractor
+ * adds it to a set rather than replacing it, so a single extractor hands back
+ * samples from every selected track; with one extractor per track the sample
+ * that arrives is always the one being written.
+ *
+ * Video keeps its own presentation timestamps in decode order: a source with
+ * B-frames legitimately sends them out of order, and the muxer reorders them.
+ * Only the span's end and the running offset use the highest timestamp seen.
  */
 public final class ExportJoin {
 
@@ -34,17 +39,27 @@ public final class ExportJoin {
         if (spans == null || spans.isEmpty()) {
             throw new IOException("Nothing to join");
         }
-        MediaExtractor extractor = new MediaExtractor();
+        MediaExtractor videoEx = new MediaExtractor();
+        MediaExtractor audioEx = null;
         MediaMuxer muxer = null;
+        boolean stopped = false;
         try {
-            extractor.setDataSource(source.getAbsolutePath());
-            int videoTrack = firstTrack(extractor, "video/");
+            videoEx.setDataSource(source.getAbsolutePath());
+            int videoTrack = firstTrack(videoEx, "video/");
             if (videoTrack < 0) {
                 throw new IOException("No video in this recording");
             }
-            int audioTrack = firstTrack(extractor, "audio/");
-            MediaFormat videoFormat = extractor.getTrackFormat(videoTrack);
-            MediaFormat audioFormat = audioTrack >= 0 ? extractor.getTrackFormat(audioTrack) : null;
+            videoEx.selectTrack(videoTrack);
+            MediaFormat videoFormat = videoEx.getTrackFormat(videoTrack);
+
+            audioEx = new MediaExtractor();
+            audioEx.setDataSource(source.getAbsolutePath());
+            int audioTrack = firstTrack(audioEx, "audio/");
+            MediaFormat audioFormat = null;
+            if (audioTrack >= 0) {
+                audioEx.selectTrack(audioTrack);
+                audioFormat = audioEx.getTrackFormat(audioTrack);
+            }
 
             muxer = new MediaMuxer(dest.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             int outVideo = muxer.addTrack(videoFormat);
@@ -53,122 +68,132 @@ public final class ExportJoin {
             muxer.start();
 
             double frameS = frameSeconds(videoFormat);
+            long frameUs = (long) (frameS * 1_000_000L);
             ByteBuffer buffer = ByteBuffer.allocate(1 << 20);
-            long[] starts = new long[spans.size()];
-            long[] ends = new long[spans.size()];
-            long[] offsets = new long[spans.size()];
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
 
-            // Pass one: video, span by span, rebasing each span onto the end of
-            // the one before it.
             long runningUs = 0;
-            long lastUs = -1;
+            long lastAudioUs = -1;
+            long highestVideoUs = -1;
+
             for (int i = 0; i < spans.size(); i++) {
                 double[] span = spans.get(i);
-                long startUs = (long) (Math.max(0, span[0]) * 1_000_000L);
-                long endUs = (long) (Math.max(span[0], span[1]) * 1_000_000L);
-                extractor.selectTrack(videoTrack);
-                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                long wantStartUs = (long) (Math.max(0, span[0]) * 1_000_000L);
+                long wantEndUs = (long) (Math.max(span[0], span[1]) * 1_000_000L);
+
+                // ---- video for this span, from the sync frame before it
+                videoEx.seekTo(wantStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
                 long base = -1;
-                long last = -1;
-                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                long highest = -1;
+                long written = 0;
                 while (true) {
-                    int size = extractor.readSampleData(buffer, 0);
+                    int size = videoEx.readSampleData(buffer, 0);
                     if (size < 0) {
                         break;
                     }
-                    long time = extractor.getSampleTime();
-                    if (time > endUs) {
+                    if (videoEx.getSampleTrackIndex() != videoTrack) {
+                        videoEx.advance();
+                        continue;
+                    }
+                    long time = videoEx.getSampleTime();
+                    if (time > wantEndUs) {
                         break;
                     }
                     if (base < 0) {
                         base = time;
-                        starts[i] = base;
-                        offsets[i] = runningUs;
                     }
-                    if (lastUs >= 0 && runningUs + (time - base) <= lastUs) {
-                        // Guard against a source that steps backwards.
-                        break;
-                    }
+                    long pts = runningUs + (time - base);
                     info.offset = 0;
                     info.size = size;
-                    info.presentationTimeUs = runningUs + (time - base);
-                    info.flags = extractor.getSampleFlags();
+                    info.presentationTimeUs = pts;
+                    info.flags = videoEx.getSampleFlags();
                     muxer.writeSampleData(outVideo, buffer, info);
-                    last = time;
-                    lastUs = info.presentationTimeUs;
-                    extractor.advance();
+                    if (pts > highest) {
+                        highest = pts;
+                    }
+                    if (pts > highestVideoUs) {
+                        highestVideoUs = pts;
+                    }
+                    written++;
+                    videoEx.advance();
                 }
-                if (base < 0) {
-                    starts[i] = startUs;
-                    ends[i] = endUs;
-                    offsets[i] = runningUs;
+                if (base < 0 || written == 0) {
                     continue;
                 }
-                ends[i] = Math.min(endUs, last + (long) (frameS * 1_000_000L));
-                runningUs = lastUs + (long) (frameS * 1_000_000L);
-                if (listener != null) {
-                    listener.onProgress((int) (45.0 * (i + 1) / spans.size()));
-                }
-            }
+                long spanEndUs = Math.min(wantEndUs, highest + frameUs);
 
-            // Pass two: audio, laid against the same span starts.
-            if (audioTrack >= 0) {
-                extractor.selectTrack(audioTrack);
-                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-                long lastAudioUs = -1;
-                for (int i = 0; i < spans.size(); i++) {
-                    long base = starts[i];
-                    long endUs = ends[i];
-                    if (endUs <= base) {
-                        continue;
-                    }
-                    extractor.seekTo(base, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                // ---- audio for the same span, against the same base time
+                if (audioTrack >= 0) {
+                    audioEx.seekTo(base, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
                     while (true) {
-                        int size = extractor.readSampleData(buffer, 0);
+                        int size = audioEx.readSampleData(buffer, 0);
                         if (size < 0) {
                             break;
                         }
-                        long time = extractor.getSampleTime();
-                        if (time > endUs) {
+                        if (audioEx.getSampleTrackIndex() != audioTrack) {
+                            audioEx.advance();
+                            continue;
+                        }
+                        long time = audioEx.getSampleTime();
+                        if (time > spanEndUs) {
                             break;
                         }
                         if (time < base) {
-                            extractor.advance();
+                            audioEx.advance();
                             continue;
                         }
-                        long pts = offsets[i] + (time - base);
+                        long pts = runningUs + (time - base);
                         if (pts <= lastAudioUs) {
-                            extractor.advance();
+                            audioEx.advance();
                             continue;
                         }
                         info.offset = 0;
                         info.size = size;
                         info.presentationTimeUs = pts;
-                        info.flags = extractor.getSampleFlags();
+                        info.flags = audioEx.getSampleFlags();
                         muxer.writeSampleData(outAudio, buffer, info);
                         lastAudioUs = pts;
-                        extractor.advance();
-                    }
-                    if (listener != null) {
-                        listener.onProgress(45 + (int) (55.0 * (i + 1) / spans.size()));
+                        audioEx.advance();
                     }
                 }
+
+                long spanLengthUs = spanEndUs - base;
+                if (spanLengthUs <= 0) {
+                    spanLengthUs = frameUs;
+                }
+                runningUs += spanLengthUs;
+                if (listener != null) {
+                    listener.onProgress((int) (100.0 * (i + 1) / spans.size()));
+                }
             }
-            return runningUs / 1_000_000.0;
+
+            if (highestVideoUs < 0) {
+                throw new IOException("No frames could be copied from those points");
+            }
+
+            // stop() is the step that writes the index. If it throws, the file
+            // is not playable, so the failure has to reach the caller instead
+            // of being swallowed on the way out.
+            muxer.stop();
+            stopped = true;
+            return (highestVideoUs + frameUs) / 1_000_000.0;
         } finally {
             if (muxer != null) {
-                try {
-                    muxer.stop();
-                } catch (RuntimeException ignored) {
-                    // stop() throws when nothing was written; the caller sees
-                    // the empty file and reports it.
+                if (!stopped) {
+                    try {
+                        muxer.stop();
+                    } catch (RuntimeException ignored) {
+                    }
                 }
                 try {
                     muxer.release();
                 } catch (RuntimeException ignored) {
                 }
             }
-            extractor.release();
+            videoEx.release();
+            if (audioEx != null) {
+                audioEx.release();
+            }
         }
     }
 
