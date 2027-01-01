@@ -34,10 +34,16 @@ final class SessionState {
         int sortMode;
         int rotation;
         double playhead;
-        boolean hasSuggestions;
+        /** Analysis finished. Rejecting every suggestion does not undo that. */
+        boolean analysed;
+        /** Rallies he marked by hand, which are his work, not a suggestion. */
+        final List<double[]> manual = new ArrayList<>();
+        double pendingStart = -1;
+        /** Each cut's real length, so a restored list does not read 00:00. */
+        final List<Double> clipSeconds = new ArrayList<>();
 
         boolean usable() {
-            return hasSuggestions && !spans.isEmpty();
+            return analysed;
         }
     }
 
@@ -108,7 +114,23 @@ final class SessionState {
             saved.sortMode = root.optInt("sort", 0);
             saved.rotation = root.optInt("rotation", 0);
             saved.playhead = root.optDouble("playhead", 0);
-            saved.hasSuggestions = root.optBoolean("analysed", false);
+            saved.analysed = root.optBoolean("analysed", false);
+            JSONArray manual = root.optJSONArray("manual");
+            if (manual != null) {
+                for (int i = 0; i < manual.length(); i++) {
+                    JSONArray pair = manual.optJSONArray(i);
+                    if (pair != null && pair.length() >= 2) {
+                        saved.manual.add(new double[]{pair.getDouble(0), pair.getDouble(1)});
+                    }
+                }
+            }
+            saved.pendingStart = root.optDouble("pendingStart", -1);
+            JSONArray seconds = root.optJSONArray("clipSeconds");
+            if (seconds != null) {
+                for (int i = 0; i < seconds.length(); i++) {
+                    saved.clipSeconds.add(seconds.optDouble(i, 0));
+                }
+            }
             return saved;
         } catch (IOException | JSONException | RuntimeException e) {
             // A state file that will not parse is worth less than the video:
@@ -117,10 +139,21 @@ final class SessionState {
         }
     }
 
+    /** The plain save, for a review with no hand marks and no clip lengths. */
     static void save(File file, File source, List<TimelineView.Clip> suggestions,
                      List<Integer> hits, int minHits, int minLengthS, int sortMode,
                      List<File> clips, double playhead, int rotation, boolean analysed,
                      List<Double> hitTimes, float[] loudnessDb) {
+        save(file, source, suggestions, hits, minHits, minLengthS, sortMode, clips, playhead,
+                rotation, analysed, hitTimes, loudnessDb, null, -1, null);
+    }
+
+    static void save(File file, File source, List<TimelineView.Clip> suggestions,
+                     List<Integer> hits, int minHits, int minLengthS, int sortMode,
+                     List<File> clips, double playhead, int rotation, boolean analysed,
+                     List<Double> hitTimes, float[] loudnessDb,
+                     List<TimelineView.Clip> manual, double pendingStart,
+                     List<Double> clipSeconds) {
         if (file == null || source == null) {
             return;
         }
@@ -171,6 +204,24 @@ final class SessionState {
                 clipNames.put(clip.getName());
             }
             root.put("clips", clipNames);
+            JSONArray manualSpans = new JSONArray();
+            if (manual != null) {
+                for (TimelineView.Clip c : manual) {
+                    JSONArray pair = new JSONArray();
+                    pair.put(c.startS);
+                    pair.put(c.endS);
+                    manualSpans.put(pair);
+                }
+            }
+            root.put("manual", manualSpans);
+            root.put("pendingStart", pendingStart);
+            JSONArray clipLengths = new JSONArray();
+            if (clipSeconds != null) {
+                for (double d : clipSeconds) {
+                    clipLengths.put(d);
+                }
+            }
+            root.put("clipSeconds", clipLengths);
 
             // Write beside the real file and rename, so a kill mid-write cannot
             // leave a half a state file behind.
