@@ -2,9 +2,11 @@ package com.sudiq.rallylens;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
@@ -14,18 +16,23 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
 import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.MediaController;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.graphics.SurfaceTexture;
 import android.view.Surface;
+import android.graphics.SurfaceTexture;
 import android.view.TextureView;
 
 import java.io.File;
@@ -62,11 +69,6 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     private volatile long lastProgressAt = 0L;
     /** Set when the sound pass is skipped: the decode stops at the next buffer. */
     private volatile boolean analysisCancelled = false;
-    /**
-     * The picture pass never runs by itself. A silent clip used to start it
-     * automatically, which put suggestions on screen nobody asked for.
-     */
-    private static final boolean AUTO_PICTURE = false;
     private float[] loudness;
     private List<Double> hitTimes = new ArrayList<>();
 
@@ -79,6 +81,16 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     private final List<Integer> suggestionHits = new ArrayList<>();
     /** When playing one suggestion, stop at this second. */
     private double playUntil = -1;
+    /** 0 = recording order, 1 = most shots first, 2 = longest first. */
+    private int sortMode = 0;
+    /** Hide suggestions with fewer hits than this; 0 shows everything. */
+    private int minHits = 0;
+    private Button sortButton;
+    private Button filterButton;
+    private Button clearButton;
+    /** True while a cut is running: everything that touches the clip lists waits. */
+    private volatile boolean cutting = false;
+    private TextView clipTotal;
     private final List<Double> cutSeconds = new ArrayList<>();
     private TimelineView timeline;
     private TextView status;
@@ -92,22 +104,17 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     private Button suggestButton;
     private Button rotateButton;
     private Button dropWeakButton;
-    /** 0 = recording order, 1 = most hits first, 2 = longest first. */
-    private int sortMode = 0;
-    /** Hide suggestions with fewer hits than this; 0 shows everything. */
-    private int minHits = 0;
-    private Button sortButton;
-    private Button filterButton;
-    private Button clearButton;
-    /** True while a cut is running: everything that touches the clip lists waits. */
-    private volatile boolean cutting = false;
-    private TextView clipTotal;
-    private CheckBox poseSwitch;
-    private volatile boolean poseCancelled = false;
-    private Button pictureButton;
     private double pendingStart = -1;
     private boolean playing;
-    private boolean pictureRunning;
+    private TextView titleView;
+    private TextView durationBadge;
+    private TextView chipFilter;
+    private TextView chipSort;
+    private TextView chipClips;
+    private Button exportButton;
+    private LinearLayout morePanel;
+    private int minLengthS = 0;
+    private File lastExport;
 
     /**
      * While it plays, the playhead has to move with it. Without this the
@@ -157,26 +164,40 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         return d;
     }
 
-    private View buildUi() {
+        private View buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
-        root.setPadding(dp(16), dp(14), dp(16), dp(10));
+        root.setPadding(dp(14), dp(10), dp(14), dp(8));
 
-        TextView title = new TextView(this);
-        title.setText("Mark the rallies");
-        title.setTextSize(24f);
-        title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
-        title.setTextColor(TEXT);
-        root.addView(title);
+        // ---- header: back, which session, and the rest of the tools
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back = new TextView(this);
+        back.setText("\u2039");
+        back.setTextSize(28f);
+        back.setTextColor(TEXT);
+        back.setPadding(dp(4), 0, dp(12), 0);
+        back.setOnClickListener(v -> finish());
+        header.addView(back);
+        titleView = new TextView(this);
+        titleView.setText(sessionTitle());
+        titleView.setTextSize(18f);
+        titleView.setTypeface(titleView.getTypeface(), android.graphics.Typeface.BOLD);
+        titleView.setTextColor(TEXT);
+        header.addView(titleView, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView more = new TextView(this);
+        more.setText("\u00b7\u00b7\u00b7");
+        more.setTextSize(22f);
+        more.setTextColor(MUTED);
+        more.setPadding(dp(14), 0, dp(2), 0);
+        more.setOnClickListener(v -> showMore());
+        header.addView(more);
+        root.addView(header);
 
-        TextView hint = new TextView(this);
-        hint.setText("Tap the timeline to scrub. Rally start and Rally end. The yellow ticks are likely hits.");
-        hint.setTextSize(12f);
-        hint.setTextColor(MUTED);
-        hint.setPadding(0, dp(3), 0, dp(10));
-        root.addView(hint);
-
+        // ---- the picture, with its own controls sitting on top of it
         FrameLayout videoHolder = new FrameLayout(this);
         videoHolder.setBackgroundColor(Color.BLACK);
         video = new TextureView(this);
@@ -186,72 +207,73 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         videoParams.gravity = Gravity.CENTER;
         videoHolder.addView(video, videoParams);
+
+        durationBadge = new TextView(this);
+        durationBadge.setTextSize(11f);
+        durationBadge.setTextColor(TEXT);
+        durationBadge.setBackground(rounded(0x99000000, 6));
+        durationBadge.setPadding(dp(7), dp(2), dp(7), dp(2));
+        FrameLayout.LayoutParams badgeParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        badgeParams.gravity = Gravity.BOTTOM | Gravity.START;
+        badgeParams.setMargins(dp(10), 0, 0, dp(10));
+        videoHolder.addView(durationBadge, badgeParams);
+
+        rotateButton = new Button(this);
+        rotateButton.setText("\u27f3");
+        rotateButton.setTextSize(15f);
+        rotateButton.setAllCaps(false);
+        rotateButton.setTextColor(TEXT);
+        rotateButton.setBackground(rounded(0x99000000, 20));
+        rotateButton.setOnClickListener(v -> rotatePicture());
+        FrameLayout.LayoutParams rotParams = new FrameLayout.LayoutParams(dp(42), dp(42));
+        rotParams.gravity = Gravity.TOP | Gravity.END;
+        rotParams.setMargins(0, dp(10), dp(10), 0);
+        videoHolder.addView(rotateButton, rotParams);
+
         root.addView(videoHolder, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 2.1f));
 
         timeline = new TimelineView(this);
         timeline.setListener(this);
         LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(132));
-        tl.topMargin = dp(10);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(72));
+        tl.topMargin = dp(8);
         root.addView(timeline, tl);
 
-        LinearLayout infoRow = new LinearLayout(this);
-        infoRow.setOrientation(LinearLayout.HORIZONTAL);
-        infoRow.setGravity(Gravity.CENTER_VERTICAL);
-        infoRow.setPadding(0, dp(8), 0, dp(2));
-        inOut = new TextView(this);
-        inOut.setTextSize(12f);
-        inOut.setTextColor(MUTED);
-        inOut.setSingleLine(true);
-        inOut.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        infoParams.rightMargin = dp(10);
-        infoRow.addView(inOut, infoParams);
-        pictureButton = new Button(this);
-        pictureButton.setText("Picture");
-        pictureButton.setTextSize(12f);
-        pictureButton.setAllCaps(false);
-        pictureButton.setTextColor(TEXT);
-        pictureButton.setBackground(rounded(CARD, 10));
-        pictureButton.setOnClickListener(v -> suggestFromPicture());
-        pictureButton.setPadding(dp(14), 0, dp(14), 0);
-        pictureButton.setMinWidth(dp(84));
-        LinearLayout.LayoutParams picParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
-        infoRow.addView(pictureButton, picParams);
-        root.addView(infoRow);
-
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.setPadding(0, dp(6), 0, 0);
-        row1.addView(button("◀ hit", () -> jumpHit(-1), 0.8f, CARD, TEXT));
-        playButton = button("Play", this::togglePlay, 1f, CARD, TEXT);
-        row1.addView(playButton);
-        row1.addView(button("hit ▶", () -> jumpHit(1), 0.8f, CARD, TEXT));
-        root.addView(row1);
-
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.setPadding(0, dp(8), 0, 0);
-        row2.addView(button("Rally start", this::setIn, 1f, CARD, TEXT));
-        row2.addView(button("Rally end", this::setOut, 1f, CARD, TEXT));
-        row2.addView(button("Delete rally", this::deleteSelected, 1f, CARD, MUTED));
-        root.addView(row2);
+        // ---- one line that says what the list is showing
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipRow = new LinearLayout(this);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipRow.setPadding(0, dp(10), 0, 0);
+        chipFilter = pill("All points", this::showFilterSheet);
+        chipSort = pill("Recording order", this::showFilterSheet);
+        chipClips = pill("No clips yet", this::showMore);
+        chipRow.addView(chipFilter);
+        chipRow.addView(chipSort);
+        chipRow.addView(chipClips);
+        chipScroll.addView(chipRow);
+        root.addView(chipScroll);
 
         summary = new TextView(this);
         summary.setTextSize(13f);
         summary.setTextColor(TEXT);
-        summary.setPadding(0, dp(10), 0, dp(2));
+        summary.setPadding(dp(2), dp(10), 0, dp(2));
         root.addView(summary);
 
         status = new TextView(this);
         status.setTextSize(12f);
         status.setTextColor(MUTED);
         status.setOnClickListener(v -> skipAnalysis());
-        status.setPadding(0, dp(2), 0, dp(4));
+        status.setPadding(dp(2), dp(2), 0, dp(4));
         root.addView(status);
+
+        inOut = new TextView(this);
+        inOut.setTextSize(11f);
+        inOut.setTextColor(MUTED);
+        inOut.setPadding(dp(2), 0, 0, dp(2));
+        root.addView(inOut);
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
@@ -259,82 +281,529 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         root.addView(progress, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(5)));
 
-        LinearLayout row3 = new LinearLayout(this);
-        row3.setOrientation(LinearLayout.HORIZONTAL);
-        row3.setPadding(0, dp(8), 0, 0);
-        cutButton = button("Cut rallies", this::cutAll, 1.6f, ACCENT, Color.BLACK);
-        saveButton = button("Save to gallery", this::saveAll, 1f, CARD, ACCENT);
-        saveButton.setEnabled(false);
-        row3.addView(cutButton);
-        row3.addView(saveButton);
-        root.addView(row3);
-
-        LinearLayout row4 = new LinearLayout(this);
-        row4.setOrientation(LinearLayout.HORIZONTAL);
-        row4.setPadding(0, dp(8), 0, 0);
-        suggestButton = button("Cut all suggestions", this::cutSuggestions, 1.5f, CARD, ACCENT);
-        suggestButton.setEnabled(false);
-        rotateButton = button("Rotate picture", this::rotatePicture, 1f, CARD, TEXT);
-        dropWeakButton = button("Drop weak", this::dropWeak, 1f, CARD, MUTED);
-        dropWeakButton.setEnabled(false);
-        suggestButton.setTextSize(13f);
-        dropWeakButton.setTextSize(13f);
-        rotateButton.setTextSize(13f);
-        row4.addView(suggestButton);
-        row4.addView(dropWeakButton);
-        row4.addView(rotateButton);
-        root.addView(row4);
-
-        LinearLayout row5 = new LinearLayout(this);
-        row5.setOrientation(LinearLayout.HORIZONTAL);
-        row5.setPadding(0, dp(6), 0, 0);
-        sortButton = button("Sort: time", this::cycleSort, 1.15f, CARD, TEXT);
-        filterButton = button("Hits: any", this::cycleFilter, 1f, CARD, TEXT);
-        clearButton = button("Clear clips", this::clearClips, 1f, CARD, MUTED);
-        sortButton.setTextSize(12f);
-        filterButton.setTextSize(12f);
-        clearButton.setTextSize(12f);
-        clearButton.setEnabled(false);
-        row5.addView(sortButton);
-        row5.addView(filterButton);
-        row5.addView(clearButton);
-        root.addView(row5);
-
-        clipTotal = new TextView(this);
-        clipTotal.setTextSize(12f);
-        clipTotal.setTextColor(MUTED);
-        clipTotal.setPadding(0, dp(6), 0, 0);
-        root.addView(clipTotal);
-
-        // Off by default: nothing reads the picture unless this is turned on.
-        poseSwitch = new CheckBox(this);
-        poseSwitch.setText("Body tracking (experimental)");
-        poseSwitch.setChecked(false);
-        poseSwitch.setTextSize(12f);
-        poseSwitch.setTextColor(MUTED);
-        poseSwitch.setOnCheckedChangeListener((b, checked) -> {
-            if (checked) {
-                startPoseScan();
-            } else {
-                poseCancelled = true;
-                status.setText("Body tracking off.");
-            }
-        });
-        root.addView(poseSwitch);
-
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         results = new LinearLayout(this);
         results.setOrientation(LinearLayout.VERTICAL);
-        results.setPadding(0, dp(8), 0, dp(16));
+        results.setPadding(0, dp(4), 0, dp(16));
         scroll.addView(results);
         // The list shares the leftover height with the picture, so neither is
         // ever pushed off the bottom of the screen; it scrolls when long.
         root.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 2.0f));
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 2.4f));
+
+        // ---- the two things he actually does
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setPadding(0, dp(6), 0, 0);
+        exportButton = button("Export", this::showExportSheet, 2f, ACCENT, Color.BLACK);
+        exportButton.setTextSize(12f);
+        saveButton = button("Save clips", this::saveAll, 1.1f, CARD, ACCENT);
+        saveButton.setEnabled(false);
+        bar.addView(exportButton);
+        bar.addView(saveButton);
+        root.addView(bar);
+
+        // ---- everything that used to be a row of buttons, off the main screen
+        morePanel = new LinearLayout(this);
+        morePanel.setOrientation(LinearLayout.VERTICAL);
+        morePanel.setPadding(dp(4), dp(4), dp(4), dp(4));
+
+        TextView hint = new TextView(this);
+        hint.setText("Tap the timeline to scrub. Rally start and Rally end mark a rally by hand. "
+                + "The yellow ticks are likely hits.");
+        hint.setTextSize(12f);
+        hint.setTextColor(MUTED);
+        hint.setPadding(0, 0, 0, dp(8));
+        morePanel.addView(hint);
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.addView(button("\u25c0 hit", () -> jumpHit(-1), 0.8f, CARD, TEXT));
+        playButton = button("Play", this::togglePlay, 1f, CARD, TEXT);
+        row1.addView(playButton);
+        row1.addView(button("hit \u25b6", () -> jumpHit(1), 0.8f, CARD, TEXT));
+        morePanel.addView(row1);
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setPadding(0, dp(6), 0, 0);
+        row2.addView(button("Rally start", this::setIn, 1f, CARD, TEXT));
+        row2.addView(button("Rally end", this::setOut, 1f, CARD, TEXT));
+        row2.addView(button("Delete rally", this::deleteSelected, 1f, CARD, MUTED));
+        morePanel.addView(row2);
+
+        LinearLayout row3 = new LinearLayout(this);
+        row3.setOrientation(LinearLayout.HORIZONTAL);
+        row3.setPadding(0, dp(6), 0, 0);
+        cutButton = button("Cut marked rally", this::cutAll, 1.6f, CARD, ACCENT);
+        suggestButton = button("Cut all suggestions", this::cutSuggestions, 1.4f, CARD, ACCENT);
+        suggestButton.setTextSize(12f);
+        suggestButton.setEnabled(false);
+        row3.addView(cutButton);
+        row3.addView(suggestButton);
+        morePanel.addView(row3);
+
+        LinearLayout row4 = new LinearLayout(this);
+        row4.setOrientation(LinearLayout.HORIZONTAL);
+        row4.setPadding(0, dp(6), 0, 0);
+        dropWeakButton = button("Drop weak", this::dropWeak, 1f, CARD, MUTED);
+        dropWeakButton.setTextSize(12f);
+        dropWeakButton.setEnabled(false);
+        clearButton = button("Clear clips", this::clearClips, 1f, CARD, MUTED);
+        clearButton.setTextSize(12f);
+        clearButton.setEnabled(false);
+        row4.addView(dropWeakButton);
+        row4.addView(clearButton);
+        morePanel.addView(row4);
+
+        clipTotal = new TextView(this);
+        clipTotal.setTextSize(12f);
+        clipTotal.setTextColor(MUTED);
+        clipTotal.setPadding(0, dp(8), 0, 0);
+        morePanel.addView(clipTotal);
+
 
         return root;
     }
+
+    /** A chip: small, rounded, and it says what it does. */
+    private TextView pill(String label, Runnable action) {
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextSize(11f);
+        t.setTextColor(TEXT);
+        t.setBackground(rounded(0xFF1E262D, 16));
+        t.setPadding(dp(12), dp(7), dp(12), dp(7));
+        t.setGravity(Gravity.CENTER);
+        t.setOnClickListener(v -> action.run());
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.rightMargin = dp(8);
+        t.setLayoutParams(p);
+        return t;
+    }
+
+    private String sessionTitle() {
+        if (source == null) {
+            return "Session";
+        }
+        String name = source.getName();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("PXL_(\\d{4})(\\d{2})(\\d{2})_(\\d{2})(\\d{2})").matcher(name);
+        if (m.find()) {
+            String[] months = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+            int month = Integer.parseInt(m.group(2));
+            if (month >= 1 && month <= 12) {
+                return Integer.parseInt(m.group(3)) + " " + months[month - 1]
+                        + "  \u00b7  " + m.group(4) + ":" + m.group(5);
+            }
+        }
+        return name.endsWith(".mp4") ? name.substring(0, name.length() - 4) : name;
+    }
+
+    /** Keeps the chips, the export button and the list saying the same thing. */
+    private void updateChips() {
+        if (chipFilter == null) {
+            return;
+        }
+        int n = visibleSuggestions().size();
+        String length = minLengthS == 0 ? "" : "  \u00b7  " + minLengthS + "s+";
+        if (minHits == 0 && minLengthS == 0) {
+            chipFilter.setText("All points");
+        } else {
+            chipFilter.setText((minHits == 0 ? "Any impacts" : minHits + "+ impacts") + length);
+        }
+        chipSort.setText(sortMode == 0 ? "Recording order"
+                : sortMode == 1 ? "Most hits" : "Longest");
+        double bytes = 0;
+        for (File f : cut) {
+            bytes += f.length();
+        }
+        chipClips.setText(cut.isEmpty() ? "No clips yet"
+                : cut.size() + (cut.size() == 1 ? " clip  \u00b7  " : " clips  \u00b7  ") + mb(bytes));
+        if (exportButton != null) {
+            exportButton.setText(n == 0 ? "Nothing matches"
+                    : "Export " + n + " suggested points");
+            exportButton.setEnabled(n > 0 && !cutting);
+        }
+        double shownSeconds = 0;
+        for (int index : visibleSuggestions()) {
+            shownSeconds += lengthOf(index);
+        }
+        if (summary != null) {
+            summary.setText(n + (n == 1 ? " suggested point" : " suggested points")
+                    + "  \u00b7  " + TimelineView.clock(shownSeconds) + " of tennis");
+        }
+        if (durationBadge != null && durationS > 0) {
+            durationBadge.setText(TimelineView.clock(durationS));
+        }
+    }
+
+    private void showMore() {
+        if (morePanel == null) {
+            return;
+        }
+        if (morePanel.getParent() instanceof ViewGroup) {
+            ((ViewGroup) morePanel.getParent()).removeView(morePanel);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("More")
+                .setView(morePanel)
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    /** Length, hits and order in one sheet, with the count before it applies. */
+        /** Length, hits and order in one sheet, with the count before it applies. */
+    private void showFilterSheet() {
+        final int[] length = {minLengthS};
+        final int[] hits = {minHits};
+        final int[] sort = {sortMode};
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+
+        TextView count = new TextView(this);
+        count.setTextSize(13f);
+        count.setTextColor(MUTED);
+
+        final Button apply = new Button(this);
+        apply.setAllCaps(false);
+        apply.setTextSize(15f);
+        apply.setTextColor(Color.BLACK);
+        apply.setBackground(rounded(ACCENT, 14));
+
+        Runnable refresh = () -> {
+            int n = 0;
+            double seconds = 0;
+            for (int i = 0; i < suggestions.size(); i++) {
+                int h = hitsOf(i);
+                if (hits[0] > 0 && (h <= 0 || h < hits[0])) {
+                    continue;
+                }
+                if (length[0] > 0 && lengthOf(i) < length[0]) {
+                    continue;
+                }
+                n++;
+                seconds += lengthOf(i);
+            }
+            count.setText(n + " of " + suggestions.size() + " suggested points  \u00b7  "
+                    + TimelineView.clock(seconds) + " of tennis");
+            apply.setText(n == 0 ? "Nothing matches" : "Show " + n
+                    + (n == 1 ? " point" : " points"));
+            apply.setEnabled(n > 0);
+        };
+
+        box.addView(filterGroup("LENGTH", new String[]{"Any", "5s+", "10s+", "20s+"},
+                new int[]{0, 5, 10, 20}, length, refresh));
+        box.addView(filterGroup("HITS", new String[]{"Any", "3+", "5+", "8+", "12+"},
+                new int[]{0, 3, 5, 8, 12}, hits, refresh));
+        box.addView(filterGroup("SORT", new String[]{"Recording order", "Longest", "Most hits"},
+                new int[]{0, 2, 1}, sort, refresh));
+        count.setPadding(0, dp(14), 0, 0);
+        box.addView(count);
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        Button reset = new Button(this);
+        reset.setText("Reset");
+        reset.setAllCaps(false);
+        reset.setTextSize(14f);
+        reset.setTextColor(TEXT);
+        reset.setBackground(rounded(0xFF20272E, 14));
+        reset.setOnClickListener(v -> {
+            length[0] = 0;
+            hits[0] = 0;
+            sort[0] = 0;
+            for (int k = 0; k < box.getChildCount(); k++) {
+                View child = box.getChildAt(k);
+                if (child instanceof LinearLayout) {
+                    relabelGroups((LinearLayout) child, length, hits, sort);
+                }
+            }
+            refresh.run();
+        });
+        footer.addView(reset, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(0, dp(48), 2.2f);
+        ap.leftMargin = dp(8);
+        footer.addView(apply, ap);
+
+        apply.setOnClickListener(v -> {
+            minLengthS = length[0];
+            minHits = hits[0];
+            sortMode = sort[0];
+            updateSortLabels();
+            syncVisible();
+        });
+
+        refresh.run();
+        bottomSheet("Filter points", box, footer);
+    }
+
+    /** Repaints the selected chip in each group after a reset. */
+    private void relabelGroups(LinearLayout group, int[] length, int[] hits, int[] sort) {
+        if (group.getChildCount() < 2) {
+            return;
+        }
+        View rowView = group.getChildAt(1);
+        if (!(rowView instanceof LinearLayout)) {
+            return;
+        }
+        LinearLayout row = (LinearLayout) rowView;
+        TextView head = group.getChildAt(0) instanceof TextView ? (TextView) group.getChildAt(0) : null;
+        String label = head == null ? "" : head.getText().toString();
+        int[] values = label.equals("LENGTH") ? new int[]{0, 5, 10, 20}
+                : label.equals("HITS") ? new int[]{0, 3, 5, 8, 12}
+                : new int[]{0, 2, 1};
+        int selected = label.equals("LENGTH") ? length[0]
+                : label.equals("HITS") ? hits[0] : sort[0];
+        for (int i = 0; i < row.getChildCount() && i < values.length; i++) {
+            boolean on = values[i] == selected;
+            View chip = row.getChildAt(i);
+            chip.setBackground(rounded(on ? ACCENT : 0xFF1E262D, 16));
+            if (chip instanceof TextView) {
+                ((TextView) chip).setTextColor(on ? Color.BLACK : TEXT);
+            }
+        }
+    }
+
+
+
+    /** A sheet that comes up from the bottom, the way the design has it. */
+    private void bottomSheet(String title, View body, View footer) {
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(CARD);
+        float r = dp(20);
+        bg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        box.setBackground(bg);
+        box.setPadding(dp(16), dp(14), dp(16), dp(16));
+
+        TextView head = new TextView(this);
+        head.setText(title);
+        head.setTextSize(20f);
+        head.setTypeface(head.getTypeface(), android.graphics.Typeface.BOLD);
+        head.setTextColor(TEXT);
+        box.addView(head);
+        box.addView(body, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (footer != null) {
+            LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            fp.topMargin = dp(14);
+            box.addView(footer, fp);
+        }
+
+        dialog.setContentView(box);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(0x00000000));
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(Gravity.BOTTOM);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.dimAmount = 0.6f;
+            window.setAttributes(lp);
+        }
+        dialog.show();
+    }
+
+    private Button sheetButton(String label, Runnable action, Dialog dialog) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(15f);
+        b.setTextColor(Color.BLACK);
+        b.setBackground(rounded(ACCENT, 14));
+        b.setOnClickListener(v -> {
+            if (dialog != null) {
+                dialog.dismiss();
+            }
+            action.run();
+        });
+        return b;
+    }
+
+    private View filterGroup(String label, String[] labels, final int[] values,
+                             final int[] selected, final Runnable refresh) {
+        LinearLayout group = new LinearLayout(this);
+        group.setOrientation(LinearLayout.VERTICAL);
+        group.setPadding(0, dp(12), 0, 0);
+        TextView head = new TextView(this);
+        head.setText(label);
+        head.setTextSize(10f);
+        head.setTextColor(MUTED);
+        head.setLetterSpacing(0.14f);
+        group.addView(head);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(6), 0, 0);
+        final TextView[] chips = new TextView[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            final int at = i;
+            chips[i] = pill(labels[i], () -> {
+                selected[0] = values[at];
+                for (int k = 0; k < chips.length; k++) {
+                    boolean on = k == at;
+                    chips[k].setBackground(rounded(on ? ACCENT : 0xFF1E262D, 16));
+                    chips[k].setTextColor(on ? Color.BLACK : TEXT);
+                }
+                refresh.run();
+            });
+            if (values[i] == selected[0]) {
+                chips[i].setBackground(rounded(ACCENT, 16));
+                chips[i].setTextColor(Color.BLACK);
+            }
+            row.addView(chips[i]);
+        }
+        group.addView(row);
+        return group;
+    }
+
+    /** One action that turns the filtered list into one file, or into files. */
+        /** One action that turns the filtered list into one file, or into files. */
+    private void showExportSheet() {
+        final List<Integer> visible = visibleSuggestions();
+        if (visible.isEmpty()) {
+            toast("Nothing matches the filter");
+            return;
+        }
+        double seconds = 0;
+        for (int index : visible) {
+            seconds += lengthOf(index);
+        }
+        long estimate = seconds > 0 && durationS > 0 && source != null
+                ? (long) (source.length() * (seconds / durationS)) : 0;
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+
+        TextView head = new TextView(this);
+        head.setText(visible.size() + (visible.size() == 1 ? " suggested point" : " suggested points")
+                + "  \u00b7  " + TimelineView.clock(seconds) + " of tennis"
+                + (estimate > 1_000_000 ? "  \u00b7  about " + mb(estimate) : ""));
+        head.setTextSize(13f);
+        head.setTextColor(MUTED);
+        head.setPadding(0, dp(6), 0, dp(4));
+        box.addView(head);
+
+        RadioGroup group = new RadioGroup(this);
+        group.setOrientation(RadioGroup.VERTICAL);
+        group.setPadding(0, dp(6), 0, 0);
+        final RadioButton joined = new RadioButton(this);
+        joined.setText("One video, joined");
+        joined.setTextSize(15f);
+        joined.setTextColor(TEXT);
+        joined.setId(1);
+        joined.setChecked(true);
+        final RadioButton separate = new RadioButton(this);
+        separate.setText("Separate clips");
+        separate.setTextSize(15f);
+        separate.setTextColor(TEXT);
+        separate.setId(2);
+        group.addView(joined);
+        group.addView(separate);
+        box.addView(group);
+
+        TextView note = new TextView(this);
+        note.setText("Joined copies the picture exactly as it was recorded, with no re-encode. "
+                + "Separate clips land in Movies/RallyLens.");
+        note.setTextSize(11f);
+        note.setTextColor(MUTED);
+        note.setPadding(0, dp(6), 0, 0);
+        box.addView(note);
+
+        Button go = new Button(this);
+        go.setText("Export " + visible.size()
+                + (visible.size() == 1 ? " suggested point" : " suggested points"));
+        go.setAllCaps(false);
+        go.setTextSize(15f);
+        go.setTextColor(Color.BLACK);
+        go.setBackground(rounded(ACCENT, 14));
+        go.setOnClickListener(v -> {
+            if (separate.isChecked()) {
+                cutSuggestions();
+            } else {
+                exportJoined(visible);
+            }
+        });
+
+        bottomSheet("Export", box, go);
+    }
+
+
+
+    /** Joins the points on screen into one file, then offers it to share. */
+    private void exportJoined(List<Integer> order) {
+        if (cutting) {
+            toast("Still working on the last one");
+            return;
+        }
+        final List<double[]> spans = new ArrayList<>();
+        for (int index : order) {
+            TimelineView.Clip c = suggestions.get(index);
+            spans.add(new double[]{c.startS, c.endS});
+        }
+        File dir = new File(getCacheDir(), "exports");
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        final File dest = new File(dir, "RallyLens-" + System.currentTimeMillis() + ".mp4");
+        cutting = true;
+        progress.setVisibility(View.VISIBLE);
+        progress.setProgress(0);
+        if (exportButton != null) {
+            exportButton.setEnabled(false);
+        }
+        status.setText("Joining " + spans.size() + " points into one video\u2026");
+        new Thread(() -> {
+            String failure = null;
+            double seconds = 0;
+            try {
+                seconds = ExportJoin.join(source, spans, dest, rotationDeg,
+                        pct -> ui.post(() -> progress.setProgress(pct)));
+            } catch (IOException | RuntimeException e) {
+                failure = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            }
+            final String problem = failure;
+            final double length = seconds;
+            ui.post(() -> {
+                cutting = false;
+                progress.setVisibility(View.GONE);
+                updateChips();
+                if (problem != null) {
+                    status.setText("Export failed: " + problem);
+                    toast("Export failed: " + problem);
+                    return;
+                }
+                lastExport = dest;
+                status.setText("Joined " + spans.size() + " points  \u00b7  "
+                        + TimelineView.clock(length) + "  \u00b7  " + mb(dest.length()));
+                shareExport(dest);
+            });
+        }).start();
+    }
+
+    private void shareExport(File file) {
+        try {
+            Uri uri = GalleryExport.save(this, file,
+                    "RallyLens-" + System.currentTimeMillis() + ".mp4");
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("video/mp4");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(send, "Share the export"));
+        } catch (IOException | RuntimeException e) {
+            toast("Saved in the app, but could not share it: " + e.getMessage());
+        }
+    }
+
+
 
     private Button button(String label, Runnable action, float weight, int bg, int fg) {
         Button b = new Button(this);
@@ -380,78 +849,6 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         }
     }
 
-    /** Skip the sound pass: the rallies can be marked by eye, and the decode stops. */
-    private void skipAnalysis() {
-        if (!status.getText().toString().startsWith("Reading the sound")
-                && !status.getText().toString().startsWith("Still reading")) {
-            return;
-        }
-        analysisCancelled = true;
-        status.setText("Sound reading skipped: mark the rallies by eye.");
-    }
-
-    /**
-     * Which length to trust. The player can report nonsense on long or
-     * still-being-written files; the container's own duration is the arbiter
-     * when the two disagree by more than a second or the player says nothing.
-     */
-    static double chooseDuration(double playerS, double fileS) {
-        if (fileS > 0 && (playerS <= 0.5 || Math.abs(fileS - playerS) > 1.0)) {
-            return fileS;
-        }
-        return playerS > 0 ? playerS : Math.max(0, fileS);
-    }
-
-    static double resolveDuration(double playerS, File file) {
-        return chooseDuration(playerS, metadataDurationSeconds(file));
-    }
-
-    static double metadataDurationSeconds(File file) {
-        MediaMetadataRetriever r = new MediaMetadataRetriever();
-        try {
-            r.setDataSource(file.getAbsolutePath());
-            String ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
-            return ms == null ? 0 : Long.parseLong(ms) / 1000.0;
-        } catch (Exception e) {
-            return 0;
-        } finally {
-            try {
-                r.release();
-            } catch (Exception ignored) {
-            }
-        }
-    }
-
-    /** 0, 90, 180 or 270, whatever the file claims. */
-    static int normaliseRotation(int degrees) {
-        int d = degrees % 360;
-        if (d < 0) {
-            d += 360;
-        }
-        return (d == 90 || d == 180 || d == 270) ? d : 0;
-    }
-
-    static int rotationOf(File file) {
-        MediaMetadataRetriever r = new MediaMetadataRetriever();
-        try {
-            r.setDataSource(file.getAbsolutePath());
-            String deg = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
-            return deg == null ? 0 : normaliseRotation(Integer.parseInt(deg));
-        } catch (Exception e) {
-            return 0;
-        } finally {
-            try {
-                r.release();
-            } catch (Exception ignored) {
-            }
-        }
-    }
-
-    /**
-     * A VideoView ignores the rotation hint in the file, so a landscape
-     * recording made with the phone held upright played sideways. Turn the
-     * view, and swap its width and height so the picture is not cropped.
-     */
     private void openPlayer(Surface surface) {
         releasePlayer();
         try {
@@ -538,6 +935,68 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         }
     }
 
+    /**
+     * Which length to trust. The player can report nonsense on long or
+     * still-being-written files; the container's own duration is the arbiter
+     * when the two disagree by more than a second or the player says nothing.
+     */
+    static double chooseDuration(double playerS, double fileS) {
+        if (fileS > 0 && (playerS <= 0.5 || Math.abs(fileS - playerS) > 1.0)) {
+            return fileS;
+        }
+        return playerS > 0 ? playerS : Math.max(0, fileS);
+    }
+
+    static double resolveDuration(double playerS, File file) {
+        return chooseDuration(playerS, metadataDurationSeconds(file));
+    }
+
+    static double metadataDurationSeconds(File file) {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(file.getAbsolutePath());
+            String ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            return ms == null ? 0 : Long.parseLong(ms) / 1000.0;
+        } catch (Exception e) {
+            return 0;
+        } finally {
+            try {
+                r.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** 0, 90, 180 or 270, whatever the file claims. */
+    static int normaliseRotation(int degrees) {
+        int d = degrees % 360;
+        if (d < 0) {
+            d += 360;
+        }
+        return (d == 90 || d == 180 || d == 270) ? d : 0;
+    }
+
+    static int rotationOf(File file) {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(file.getAbsolutePath());
+            String deg = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+            return deg == null ? 0 : normaliseRotation(Integer.parseInt(deg));
+        } catch (Exception e) {
+            return 0;
+        } finally {
+            try {
+                r.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
+     * A VideoView ignores the rotation hint in the file, so a landscape
+     * recording made with the phone held upright played sideways. Turn the
+     * view, and swap its width and height so the picture is not cropped.
+     */
     private void applyVideoRotation(int degrees) {
         rotationDeg = normaliseRotation(degrees);
         if (video == null) {
@@ -558,6 +1017,16 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
             video.setLayoutParams(p);
             video.setRotation(rotationDeg);
         });
+    }
+
+    /** Skip the sound pass: the rallies can be marked by eye, and the decode stops. */
+    private void skipAnalysis() {
+        if (!status.getText().toString().startsWith("Reading the sound")
+                && !status.getText().toString().startsWith("Still reading")) {
+            return;
+        }
+        analysisCancelled = true;
+        status.setText("Sound reading skipped: mark the rallies by eye.");
     }
 
     private void loadAnalysis() {
@@ -589,14 +1058,19 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                     }
                     List<TimelineView.Clip> suggested = new ArrayList<>();
                     // The number on the row is the impacts inside the clip he
-                    // actually gets: padding and the no-overlap clamp move the edges.
+                    // actually gets, which is not the same as the run the
+                    // grouping counted: padding and the no-overlap clamp move
+                    // the edges.
                     final List<Integer> counts = new ArrayList<>();
                     for (StrikeDetector.Rally rally : StrikeDetector.groupRallies(
                             strikes, 10f, durationS, new StrikeDetector.Config())) {
                         suggested.add(new TimelineView.Clip(rally.startS, rally.endS));
                         int inside = 0;
                         for (double hit : hits) {
-                            if (hit >= rally.startS && hit <= rally.endS) {
+                            // Half open: an impact sitting exactly on the edge
+                            // belongs to the span that starts there, so two
+                            // neighbouring spans cannot both claim it.
+                            if (hit >= rally.startS && hit < rally.endS) {
                                 inside++;
                             }
                         }
@@ -619,17 +1093,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                                 : suggestCopy.size() + " suggestions in grey. Tap the timeline, then Rally start and Rally end.");
                     });
                 } else {
-                    // No usable sound. The picture pass exists, but it never
-                    // starts itself: that is what put suggestions on screen
-                    // nobody asked for.
-                    ui.post(() -> {
-                        status.setText(AUTO_PICTURE
-                                ? "No sound in this clip: reading the picture…"
-                                : "That video has no sound: mark the rallies by eye.");
-                        if (AUTO_PICTURE) {
-                            suggestFromPicture();
-                        }
-                    });
+                    ui.post(() -> status.setText("That video has no sound: mark the rallies by eye."));
                 }
             } catch (Exception e) {
                 final boolean skipped = analysisCancelled;
@@ -682,69 +1146,6 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
             }
         }
         ui.post(() -> timeline.setFrames(frames));
-    }
-
-    // --------------------------------------------------------------- picture
-
-    /**
-     * Marks up the timeline from the picture alone. Suggestions, never cuts:
-     * what he keeps is still his to choose.
-     */
-    private void suggestFromPicture() {
-        if (pictureRunning || source == null) {
-            return;
-        }
-        pictureRunning = true;
-        pictureButton.setEnabled(false);
-        status.setText("Reading the picture…");
-        final double wantedFps = 4.0;
-        new Thread(() -> {
-            VisualScanner.Result result = VisualScanner.scan(source, wantedFps,
-                    percent -> ui.post(() -> progress.setProgress(percent)));
-            ui.post(() -> {
-                pictureRunning = false;
-                pictureButton.setEnabled(true);
-                progress.setProgress(0);
-                if (result.motion.length == 0) {
-                    status.setText("Could not read this video's picture.");
-                    return;
-                }
-                VisualCut.Config config = new VisualCut.Config();
-                config.sampleRate = result.sampleRate;
-                List<VisualCut.Span> spans = VisualCut.points(result.motion, config);
-                List<TimelineView.Clip> suggested = new ArrayList<>();
-                for (VisualCut.Span span : spans) {
-                    suggested.add(new TimelineView.Clip(span.startS, span.endS));
-                }
-                timeline.setData(toTrace(result.motion), new ArrayList<>(), durationS);
-                timeline.setSuggestions(suggested);
-                suggestions.clear();
-                suggestions.addAll(suggested);
-                suggestionHits.clear();
-                for (int i = 0; i < suggested.size(); i++) {
-                    suggestionHits.add(0);
-                }
-                updateSuggestButton();
-                refreshResults();
-                status.setText(suggested.isEmpty()
-                        ? "Nothing stood out in the picture: mark the rallies yourself."
-                        : suggested.size() + " from the picture. Grey blocks; tap one to keep it.");
-            });
-        }).start();
-    }
-
-    /** The timeline draws a sound level, so the picture's movement is scaled to fit. */
-    private static float[] toTrace(float[] motion) {
-        float peak = 0.0001f;
-        for (float v : motion) {
-            peak = Math.max(peak, v);
-        }
-        float[] trace = new float[motion.length];
-        for (int i = 0; i < motion.length; i++) {
-            double norm = Math.min(1.0, Math.sqrt(Math.max(0, motion[i]) / peak));
-            trace[i] = (float) (-70 + 60 * norm);
-        }
-        return trace;
     }
 
     // ---------------------------------------------------------------- actions
@@ -851,7 +1252,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
 
     private void updateInOut() {
         String in = pendingStart >= 0 ? TimelineView.clock(pendingStart) : "—";
-        inOut.setText("In " + in + "  ·  " + TimelineView.clock(currentPlayhead)
+        inOut.setText("In " + in + "   ·   Playhead " + TimelineView.clock(currentPlayhead)
                 + "   ·   " + (clips.isEmpty() ? "no rallies yet" : clips.size() + " marked"));
     }
 
@@ -874,69 +1275,18 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         }
         updateSortLabels();
     }
+
+    /** Turns the picture a quarter at a time. Clips cut after this keep the turn. */
     private void rotatePicture() {
         userRotation = (userRotation + 90) % 360;
         applyVideoRotation(rotationOf(source) + userRotation);
         toast("Picture turned " + rotationDeg + "° · clips cut now keep this turn");
     }
-    /**
-     * Reads the players' bodies and offers the points it saw as suggestions.
-     * Nothing is cut, nothing is kept, and the switch starts off: this only
-     * runs when somebody asks for it.
-     */
-    private void startPoseScan() {
-        if (source == null) {
-            return;
-        }
-        poseCancelled = false;
-        status.setText("Reading the players… 0% (tap to skip)");
-        final double framesPerSecond = 4.0;
-        new Thread(() -> {
-            try {
-                List<PoseRallies.Frame> frames = PoseScanner.scan(source, framesPerSecond,
-                        pct -> ui.post(() -> {
-                            if (!poseCancelled) {
-                                status.setText("Reading the players… " + pct + "% (tap to skip)");
-                            }
-                        }));
-                if (poseCancelled) {
-                    ui.post(() -> status.setText("Body tracking off."));
-                    return;
-                }
-                List<PoseRallies.Span> spans = PoseRallies.candidates(frames, new PoseRallies.Config());
-                List<TimelineView.Clip> found = new ArrayList<>();
-                for (PoseRallies.Span span : spans) {
-                    double start = Math.max(0, span.startS);
-                    double end = Math.min(durationS, span.endS);
-                    if (end - start >= 1.0) {
-                        found.add(new TimelineView.Clip(start, end));
-                    }
-                }
-                final int usable = PoseRallies.usableFrames(frames);
-                ui.post(() -> {
-                    suggestions.clear();
-                    suggestions.addAll(found);
-                    suggestionHits.clear();
-                    for (int i = 0; i < found.size(); i++) {
-                        suggestionHits.add(0);
-                    }
-                    timeline.setSuggestions(suggestions);
-                    updateSuggestButton();
-                    refreshResults();
-                    status.setText(found.isEmpty()
-                            ? "Body tracking found no points (players clear in " + usable + " frames)."
-                            : found.size() + " from body tracking. Grey blocks; nothing is cut until you cut it.");
-                });
-            } catch (Exception e) {
-                final String message = e.getMessage();
-                ui.post(() -> status.setText("Body tracking failed: " + message));
-            }
-        }).start();
-    }
 
     private void cutAll() {
         cutList(new ArrayList<>(clips), "rally");
     }
+
     private void cutSuggestions() {
         if (cutting) {
             toast("Still cutting the last lot");
@@ -953,6 +1303,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         }
         cutList(chosen, "suggestion");
     }
+
     private double estimateBytes(List<TimelineView.Clip> list) {
         double span = 0;
         for (TimelineView.Clip c : list) {
@@ -961,12 +1312,14 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         double perSecond = durationS > 0 ? source.length() / durationS : 0;
         return span * perSecond;
     }
+
     private static String mb(double bytes) {
         if (bytes >= 1024.0 * 1024.0 * 1024.0) {
             return String.format(Locale.UK, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0));
         }
         return String.format(Locale.UK, "%.0f MB", bytes / (1024.0 * 1024.0));
     }
+
     /**
      * A name that says where the rally came from and cannot land on an
      * existing file: cutting twice used to overwrite the first lot.
@@ -1047,12 +1400,16 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         }
         toast(cut.size() + (cut.size() == 1 ? " clip cut · " : " clips cut · ") + mb(bytes));
     }
+
     /** The suggestions the filter keeps, in the order the sort asks for. */
     private List<Integer> visibleSuggestions() {
         List<Integer> order = new ArrayList<>();
         for (int i = 0; i < suggestions.size(); i++) {
             int hits = hitsOf(i);
             if (minHits > 0 && (hits <= 0 || hits < minHits)) {
+                continue;
+            }
+            if (minLengthS > 0 && lengthOf(i) < minLengthS) {
                 continue;
             }
             order.add(i);
@@ -1112,6 +1469,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         if (filterButton != null) {
             filterButton.setText(minHits == 0 ? "Hits: any" : "Hits: " + minHits + "+");
         }
+        updateChips();
     }
 
     private void updateClipTotal() {
@@ -1164,6 +1522,12 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                         + "The recording itself is not touched.")
                 .setNegativeButton("Keep", null)
                 .setPositiveButton("Delete", (dialog, which) -> {
+                    if (cutting) {
+                        // A cut started while this dialog was open; deleting
+                        // its files under it would leave a half written list.
+                        toast("A cut is running, try again when it finishes");
+                        return;
+                    }
                     if (onDisk != null) {
                         for (File f : onDisk) {
                             //noinspection ResultOfMethodCallIgnored
@@ -1179,7 +1543,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                 .show();
     }
 
-    private void refreshResults() {
+        private void refreshResults() {
         results.removeAllViews();
         List<Integer> visible = visibleSuggestions();
         for (int pos = 0; pos < visible.size(); pos++) {
@@ -1191,27 +1555,52 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
             boolean unknown = hits <= 0;
             // Two hits is a serve and a return at best: worth a look, not trust.
             boolean weak = hits > 0 && hits <= 2;
+
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(5), 0, dp(5));
+
+            ImageView thumb = new ImageView(this);
+            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            thumb.setBackground(rounded(CARD, 8));
+            row.addView(thumb, new LinearLayout.LayoutParams(dp(44), dp(44)));
+            Thumbs.load(source, c.startS, thumb, dp(44));
+
+            LinearLayout text = new LinearLayout(this);
+            text.setOrientation(LinearLayout.VERTICAL);
+            text.setPadding(dp(10), 0, dp(6), 0);
             TextView label = new TextView(this);
-            label.setText("Suggestion " + (index + 1) + "  ·  " + TimelineView.clock(c.endS - c.startS)
-                    + "  ·  " + (unknown ? "impacts unknown"
-                    : hits + (hits == 1 ? " hit" : " hits")));
+            label.setText("Point " + (index + 1) + "  \u00b7  "
+                    + TimelineView.clock(c.endS - c.startS));
             label.setTextColor(weak ? MUTED : TEXT);
-            label.setTextSize(13f);
-            label.setGravity(Gravity.CENTER_VERTICAL);
-            label.setPadding(dp(4), dp(4), dp(4), dp(4));
-            label.setOnClickListener(v -> playSpan(c.startS, c.endS));
-            Button play = smallButton("Play", () -> playSpan(c.startS, c.endS));
-            Button drop = smallButton("Drop", () -> dropSuggestion(index));
-            row.setMinimumHeight(dp(40));
-            row.addView(label, new LinearLayout.LayoutParams(0, dp(40), 1f));
-            row.addView(play, new LinearLayout.LayoutParams(dp(56), dp(32)));
-            row.addView(drop, new LinearLayout.LayoutParams(dp(56), dp(32)));
+            label.setTextSize(14f);
+            label.setTypeface(label.getTypeface(), android.graphics.Typeface.BOLD);
+            TextView sub = new TextView(this);
+            sub.setText(TimelineView.clock(c.startS) + "  \u00b7  "
+                    + (unknown ? "impacts unknown"
+                    : hits + (hits == 1 ? " estimated impact" : " estimated impacts")));
+            sub.setTextColor(MUTED);
+            sub.setTextSize(11f);
+            text.addView(label);
+            text.addView(sub);
+            row.addView(text, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.setOnClickListener(v -> playSpan(c.startS, c.endS));
+
+            TextView play = pill("\u25b6", () -> playSpan(c.startS, c.endS));
+            play.setTextColor(Color.BLACK);
+            play.setBackground(rounded(ACCENT, 21));
+            play.setTextSize(12f);
+            row.addView(play, new LinearLayout.LayoutParams(dp(40), dp(40)));
+            TextView drop = pill("\u2715", () -> dropSuggestion(index));
+            drop.setTextColor(MUTED);
+            row.addView(drop, new LinearLayout.LayoutParams(dp(32), dp(32)));
+
             results.addView(row);
         }
         updateClipTotal();
+        updateChips();
         for (int i = 0; i < cut.size(); i++) {
             final int index = i;
             final File f = cut.get(i);
@@ -1220,25 +1609,23 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             TextView label = new TextView(this);
-            label.setText("Rally " + (i + 1) + "  ·  " + TimelineView.clock(seconds)
-                    + "  ·  " + mb(f.length()));
+            label.setText("Clip " + (i + 1) + "  \u00b7  " + TimelineView.clock(seconds)
+                    + "  \u00b7  " + mb(f.length()));
             label.setTextColor(TEXT);
             label.setTextSize(13f);
             label.setPadding(dp(4), dp(8), dp(4), dp(8));
             label.setOnClickListener(v -> playFile(f));
-            Button drop = new Button(this);
-            drop.setText("Delete");
-            drop.setAllCaps(false);
-            drop.setTextSize(12f);
+            TextView drop = pill("\u2715", () -> removeCut(index));
             drop.setTextColor(MUTED);
-            drop.setBackground(rounded(CARD, 10));
-            drop.setOnClickListener(v -> removeCut(index));
             row.addView(label, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            row.addView(drop, new LinearLayout.LayoutParams(dp(84), dp(38)));
+            row.addView(drop, new LinearLayout.LayoutParams(dp(32), dp(32)));
             results.addView(row);
         }
     }
+
+
+
     private void removeCut(int index) {
         if (index < 0 || index >= cut.size()) {
             return;
@@ -1279,7 +1666,8 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         playing = true;
         playUntil = end;
         playButton.setText("Pause");
-        // Seeking is asynchronous: starting before it lands plays from the old position.
+        // Seeking is asynchronous: starting before it lands plays from wherever
+        // the last position was, which on a suggestion near the end can stop at once.
         player.setOnSeekCompleteListener(mp -> {
             mp.setOnSeekCompleteListener(null);
             if (playing && playUntil > 0) {
@@ -1299,9 +1687,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         if (index < suggestionHits.size()) {
             suggestionHits.remove(index);
         }
-        timeline.setSuggestions(suggestions);
-        updateSuggestButton();
-        refreshResults();
+        syncVisible();
     }
 
     /** Drops the suggestions with only one or two hits: the ones most likely to be noise. */
@@ -1315,9 +1701,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                 }
             }
         }
-        timeline.setSuggestions(suggestions);
-        updateSuggestButton();
-        refreshResults();
+        syncVisible();
         toast(suggestions.size() + " suggestions left");
     }
 
