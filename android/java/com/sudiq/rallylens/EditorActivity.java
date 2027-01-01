@@ -53,6 +53,17 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
 
     private File source;
     private double durationS = 0;
+    /** How far the picture has to be turned to stand up, from the file's own metadata. */
+    private int rotationDeg = 0;
+    /** When the audio pass last reported progress, so a stall can be told from slow work. */
+    private volatile long lastProgressAt = 0L;
+    /** Set when the sound pass is skipped: the decode stops at the next buffer. */
+    private volatile boolean analysisCancelled = false;
+    /**
+     * The picture pass never runs by itself. A silent clip used to start it
+     * automatically, which put suggestions on screen nobody asked for.
+     */
+    private static final boolean AUTO_PICTURE = false;
     private float[] loudness;
     private List<Double> hitTimes = new ArrayList<>();
 
@@ -204,6 +215,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         status = new TextView(this);
         status.setTextSize(12f);
         status.setTextColor(MUTED);
+        status.setOnClickListener(v -> skipAnalysis());
         status.setPadding(0, dp(2), 0, dp(4));
         root.addView(status);
 
@@ -258,7 +270,15 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         controller.setAnchorView(video);
         video.setMediaController(controller);
         video.setOnPreparedListener(mp -> {
-            durationS = mp.getDuration() / 1000.0;
+            // The player's own answer is wrong often enough on long files (a
+            // 30 minute recording came back as one second) that the file's
+            // metadata gets the final say.
+            durationS = resolveDuration(mp.getDuration() / 1000.0, source);
+            applyVideoRotation(rotationOf(source));
+            if (durationS <= 0.5) {
+                status.setText("Could not read this video's length. If it was just recorded, "
+                        + "give it a moment and open it again.");
+            }
             timeline.setPlayhead(0);
             updateInOut();
             updateSummary();
@@ -274,12 +294,120 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         });
     }
 
+    /** Skip the sound pass: the rallies can be marked by eye, and the decode stops. */
+    private void skipAnalysis() {
+        if (!status.getText().toString().startsWith("Reading the sound")
+                && !status.getText().toString().startsWith("Still reading")) {
+            return;
+        }
+        analysisCancelled = true;
+        status.setText("Sound reading skipped: mark the rallies by eye.");
+    }
+
+    /**
+     * Which length to trust. The player can report nonsense on long or
+     * still-being-written files; the container's own duration is the arbiter
+     * when the two disagree by more than a second or the player says nothing.
+     */
+    static double chooseDuration(double playerS, double fileS) {
+        if (fileS > 0 && (playerS <= 0.5 || Math.abs(fileS - playerS) > 1.0)) {
+            return fileS;
+        }
+        return playerS > 0 ? playerS : Math.max(0, fileS);
+    }
+
+    static double resolveDuration(double playerS, File file) {
+        return chooseDuration(playerS, metadataDurationSeconds(file));
+    }
+
+    static double metadataDurationSeconds(File file) {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(file.getAbsolutePath());
+            String ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            return ms == null ? 0 : Long.parseLong(ms) / 1000.0;
+        } catch (Exception e) {
+            return 0;
+        } finally {
+            try {
+                r.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** 0, 90, 180 or 270, whatever the file claims. */
+    static int normaliseRotation(int degrees) {
+        int d = degrees % 360;
+        if (d < 0) {
+            d += 360;
+        }
+        return (d == 90 || d == 180 || d == 270) ? d : 0;
+    }
+
+    static int rotationOf(File file) {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(file.getAbsolutePath());
+            String deg = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+            return deg == null ? 0 : normaliseRotation(Integer.parseInt(deg));
+        } catch (Exception e) {
+            return 0;
+        } finally {
+            try {
+                r.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
+     * A VideoView ignores the rotation hint in the file, so a landscape
+     * recording made with the phone held upright played sideways. Turn the
+     * view, and swap its width and height so the picture is not cropped.
+     */
+    private void applyVideoRotation(int degrees) {
+        rotationDeg = normaliseRotation(degrees);
+        if (video == null) {
+            return;
+        }
+        video.post(() -> {
+            View holder = (View) video.getParent();
+            if (holder == null || holder.getWidth() == 0 || holder.getHeight() == 0) {
+                return;
+            }
+            FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(
+                    holder.getWidth(), holder.getHeight());
+            if (rotationDeg == 90 || rotationDeg == 270) {
+                p.width = holder.getHeight();
+                p.height = holder.getWidth();
+            }
+            p.gravity = Gravity.CENTER;
+            video.setLayoutParams(p);
+            video.setRotation(rotationDeg);
+        });
+    }
+
     private void loadAnalysis() {
-        status.setText("Reading the sound…");
+        analysisCancelled = false;
+        status.setText("Reading the sound… tap to skip");
+        lastProgressAt = System.currentTimeMillis();
+        startStallWatch();
         new Thread(() -> {
             try {
                 AudioAnalyzer.Result r = AudioAnalyzer.analyze(source,
-                        new StrikeDetector.Config(), null);
+                        new StrikeDetector.Config(), (fraction, label) -> {
+                            if (analysisCancelled) {
+                                throw new IllegalStateException("sound reading skipped");
+                            }
+                            lastProgressAt = System.currentTimeMillis();
+                            final int pct = Math.max(0, Math.min(100, (int) (fraction * 100)));
+                            ui.post(() -> {
+                                if (!analysisCancelled) {
+                                    status.setText("Reading the sound… " + pct + "% (tap to skip)");
+                                }
+                            });
+                        });
                 if (r.hasAudio && r.envDb.length > 0) {
                     loudness = StrikeDetector.toDb(r.envDb);
                     int[] strikes = StrikeDetector.findStrikes(r.envDb, new StrikeDetector.Config());
@@ -303,18 +431,47 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                                 : suggestCopy.size() + " suggestions in grey. Tap the timeline, set in and out.");
                     });
                 } else {
-                    // No usable sound: read the picture instead, which is the
-                    // whole point of the visual pass.
+                    // No usable sound. The picture pass exists, but it never
+                    // starts itself: that is what put suggestions on screen
+                    // nobody asked for.
                     ui.post(() -> {
-                        status.setText("No sound in this clip: reading the picture…");
-                        suggestFromPicture();
+                        status.setText(AUTO_PICTURE
+                                ? "No sound in this clip: reading the picture…"
+                                : "That video has no sound: mark the rallies by eye.");
+                        if (AUTO_PICTURE) {
+                            suggestFromPicture();
+                        }
                     });
                 }
             } catch (Exception e) {
-                ui.post(() -> status.setText("Could not read the sound: " + e.getMessage()));
+                final boolean skipped = analysisCancelled;
+                ui.post(() -> status.setText(skipped
+                        ? "Sound reading skipped: mark the rallies by eye."
+                        : "Could not read the sound: " + e.getMessage()));
             }
             loadFilmstrip();
         }).start();
+    }
+
+    /**
+     * A 30 minute file takes a while to decode. Saying so beats a screen that
+     * looks frozen; marking by eye works the whole time regardless.
+     */
+    private void startStallWatch() {
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!isFinishing() && !analysisCancelled
+                        && System.currentTimeMillis() - lastProgressAt > 8000
+                        && status.getText().toString().startsWith("Reading the sound")) {
+                    status.setText("Still reading the sound. You can mark rallies by eye meanwhile.");
+                    return;
+                }
+                if (!isFinishing()) {
+                    ui.postDelayed(this, 4000);
+                }
+            }
+        }, 4000);
     }
 
     private void loadFilmstrip() {
