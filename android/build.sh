@@ -38,8 +38,17 @@ PY2
 
 echo "[2/8] resources"
 "$BT/aapt2" compile --dir res -o build/res.zip
+# Gradle owns the namespace now, so the manifest no longer carries a package
+# attribute. aapt2 still needs one, so put it back into a build copy.
+python3 - build/AndroidManifest.xml <<'PYM'
+import sys
+s = open('AndroidManifest.xml').read()
+s = s.replace('<manifest', '<manifest package="com.sudiq.rallylens"', 1)
+open(sys.argv[1], 'w').write(s)
+PYM
+
 "$BT/aapt2" link -o build/unsigned.apk -I "$PLATFORM" \
-    --manifest AndroidManifest.xml -R build/res.zip \
+    --manifest build/AndroidManifest.xml -R build/res.zip \
     --java build/gen --min-sdk-version 26 --target-sdk-version 34 \
     --version-code 11 --version-name 0.4.0 --auto-add-overlay
 
