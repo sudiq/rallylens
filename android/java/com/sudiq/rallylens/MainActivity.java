@@ -40,6 +40,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -62,6 +63,8 @@ public class MainActivity extends Activity {
     private View previewHolder;
     private TextView titleView;
     private TextView subtitleView;
+    /** Recordings already on the phone, so a match is not lost when the screen closes. */
+    private LinearLayout recentBox;
     private View spacer;
     private View normalLayer;
     private View filmingLayer;
@@ -82,6 +85,51 @@ public class MainActivity extends Activity {
     private static final long LANDSCAPE_SETTLE_MS = 400;
 
     private final Runnable openCameraTask = this::openCamera;
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshRecents();
+    }
+
+    /**
+     * A recording that is not on this list cannot be reached from the app:
+     * Android keeps app files out of the system picker. That is how a 30 minute
+     * match became unreachable once its screen was closed.
+     */
+    private void refreshRecents() {
+        if (recentBox == null || workDir == null) {
+            return;
+        }
+        recentBox.removeAllViews();
+        File[] files = workDir.listFiles((dir, name) -> name.endsWith(".mp4"));
+        if (files == null || files.length == 0) {
+            return;
+        }
+        Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        TextView head = new TextView(this);
+        head.setText("On this phone");
+        head.setTextSize(13f);
+        head.setTextColor(MUTED);
+        head.setPadding(0, dp(10), 0, dp(6));
+        recentBox.addView(head);
+        int shown = Math.min(5, files.length);
+        for (int i = 0; i < shown; i++) {
+            final File f = files[i];
+            Button b = new Button(this);
+            b.setAllCaps(false);
+            b.setText(f.getName() + "  ·  " + megabytes(f.length()));
+            b.setTextColor(TEXT);
+            b.setTextSize(13f);
+            b.setBackground(rounded(CARD, 12));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+            p.topMargin = dp(4);
+            b.setLayoutParams(p);
+            b.setOnClickListener(v -> openEditor(f));
+            recentBox.addView(b);
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -125,6 +173,10 @@ public class MainActivity extends Activity {
         subtitle.setPadding(0, dp(4), 0, dp(14));
         subtitleView = subtitle;
         root.addView(subtitle);
+
+        recentBox = new LinearLayout(this);
+        recentBox.setOrientation(LinearLayout.VERTICAL);
+        root.addView(recentBox);
 
         // Filming is its own layer: the preview takes the whole screen, with
         // Stop over it, so the court fills the frame he is looking at.
