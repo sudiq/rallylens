@@ -84,7 +84,7 @@ public final class ExportJoin {
                 // ---- video for this span, from the sync frame before it
                 videoEx.seekTo(wantStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
                 long base = -1;
-                long highest = -1;
+                long highestSource = -1;
                 long written = 0;
                 while (true) {
                     int size = videoEx.readSampleData(buffer, 0);
@@ -108,8 +108,13 @@ public final class ExportJoin {
                     info.presentationTimeUs = pts;
                     info.flags = videoEx.getSampleFlags();
                     muxer.writeSampleData(outVideo, buffer, info);
-                    if (pts > highest) {
-                        highest = pts;
+                    // The span's end is a source timestamp, so it is measured in
+                    // source time. Comparing it with the rebased output pts was
+                    // wrong the moment a range did not start at zero: the audio
+                    // loop then saw every sample past the end and wrote none, and
+                    // the next range restarted on top of the last one.
+                    if (time > highestSource) {
+                        highestSource = time;
                     }
                     if (pts > highestVideoUs) {
                         highestVideoUs = pts;
@@ -120,7 +125,7 @@ public final class ExportJoin {
                 if (base < 0 || written == 0) {
                     continue;
                 }
-                long spanEndUs = Math.min(wantEndUs, highest + frameUs);
+                long spanEndUs = Math.min(wantEndUs, highestSource + frameUs);
 
                 // ---- audio for the same span, against the same base time
                 if (audioTrack >= 0) {
