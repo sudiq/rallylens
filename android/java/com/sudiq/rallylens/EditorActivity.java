@@ -16,6 +16,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.MediaController;
@@ -86,6 +87,8 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     private Button saveButton;
     private Button suggestButton;
     private Button rotateButton;
+    private CheckBox poseSwitch;
+    private volatile boolean poseCancelled = false;
     private Button pictureButton;
     private double pendingStart = -1;
     private boolean playing;
@@ -253,6 +256,22 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         row4.addView(suggestButton);
         row4.addView(rotateButton);
         root.addView(row4);
+
+        // Off by default: nothing reads the picture unless this is turned on.
+        poseSwitch = new CheckBox(this);
+        poseSwitch.setText("Body tracking (experimental)");
+        poseSwitch.setChecked(false);
+        poseSwitch.setTextSize(12f);
+        poseSwitch.setTextColor(MUTED);
+        poseSwitch.setOnCheckedChangeListener((b, checked) -> {
+            if (checked) {
+                startPoseScan();
+            } else {
+                poseCancelled = true;
+                status.setText("Body tracking off.");
+            }
+        });
+        root.addView(poseSwitch);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
@@ -779,6 +798,56 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         applyVideoRotation(rotationOf(source) + userRotation);
         toast("Picture turned " + rotationDeg + "° · clips cut now keep this turn");
     }
+    /**
+     * Reads the players' bodies and offers the points it saw as suggestions.
+     * Nothing is cut, nothing is kept, and the switch starts off: this only
+     * runs when somebody asks for it.
+     */
+    private void startPoseScan() {
+        if (source == null) {
+            return;
+        }
+        poseCancelled = false;
+        status.setText("Reading the players… 0% (tap to skip)");
+        final double framesPerSecond = 4.0;
+        new Thread(() -> {
+            try {
+                List<PoseRallies.Frame> frames = PoseScanner.scan(source, framesPerSecond,
+                        pct -> ui.post(() -> {
+                            if (!poseCancelled) {
+                                status.setText("Reading the players… " + pct + "% (tap to skip)");
+                            }
+                        }));
+                if (poseCancelled) {
+                    ui.post(() -> status.setText("Body tracking off."));
+                    return;
+                }
+                List<PoseRallies.Span> spans = PoseRallies.candidates(frames, new PoseRallies.Config());
+                List<TimelineView.Clip> found = new ArrayList<>();
+                for (PoseRallies.Span span : spans) {
+                    double start = Math.max(0, span.startS);
+                    double end = Math.min(durationS, span.endS);
+                    if (end - start >= 1.0) {
+                        found.add(new TimelineView.Clip(start, end));
+                    }
+                }
+                final int usable = PoseRallies.usableFrames(frames);
+                ui.post(() -> {
+                    suggestions.clear();
+                    suggestions.addAll(found);
+                    timeline.setSuggestions(suggestions);
+                    updateSuggestButton();
+                    status.setText(found.isEmpty()
+                            ? "Body tracking found no points (players clear in " + usable + " frames)."
+                            : found.size() + " from body tracking. Grey blocks; nothing is cut until you cut it.");
+                });
+            } catch (Exception e) {
+                final String message = e.getMessage();
+                ui.post(() -> status.setText("Body tracking failed: " + message));
+            }
+        }).start();
+    }
+
     private void cutAll() {
         cutList(new ArrayList<>(clips), "rally");
     }
