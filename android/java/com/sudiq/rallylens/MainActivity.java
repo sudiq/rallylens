@@ -80,12 +80,33 @@ public class MainActivity extends Activity {
 
     // ---- setup check on the record screen
     private AutoFitTextureView setupPreview;
+    private TextView filmElapsed;
+    private TextView countdownText;
+    private LinearLayout countdownRow;
+    private CourtGuides guides;
+    private int countdownSeconds = 0;
+    private boolean standby;
+    private boolean countingDown;
+    private long recordStartedAt;
+    private final Handler elapsedHandler = new Handler(Looper.getMainLooper());
+    private final Runnable elapsedTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!standby && recordStartedAt > 0) {
+                long secs = (System.currentTimeMillis() - recordStartedAt) / 1000;
+                filmElapsed.setText(String.format(java.util.Locale.UK, "%d:%02d",
+                        secs / 60, secs % 60));
+                elapsedHandler.postDelayed(this, 500);
+            }
+        }
+    };
     private Camera2Recorder previewRecorder;
     private SetupCheck setupCheck;
     private LinearLayout setupPanel;
     private TextView setupPill;
     private TextView[] setupRows;
     private ToneGenerator chime;
+    private final java.util.List<Button> countdownChips = new java.util.ArrayList<>();
     private long lastFrames;
     private long lastSampleAt;
     private boolean setupOpen = true;
@@ -114,7 +135,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        startSetupPreview();
+        // The camera opens on the standby record screen only, never here.
+        if (standby) {
+            startSetupPreview();
+        }
         refreshRecents();
     }
 
@@ -125,14 +149,14 @@ public class MainActivity extends Activity {
      */
         /** Opens the preview for the setup check, and the tick that reads it. */
     private void startSetupPreview() {
-        if (!PREVIEW_ENABLED || previewRecorder != null || setupPreview == null
+        if (!PREVIEW_ENABLED || previewRecorder != null || previewView == null
                 || recorder != null || openingCamera) {
             return;
         }
         setupCheck = new SetupCheck();
         lastFrames = 0;
         lastSampleAt = System.currentTimeMillis();
-        previewRecorder = new Camera2Recorder(this, setupPreview, new Camera2Recorder.Listener() {
+        previewRecorder = new Camera2Recorder(this, previewView, new Camera2Recorder.Listener() {
             @Override
             public void onRecordingStarted() {
             }
@@ -181,7 +205,7 @@ public class MainActivity extends Activity {
 
         Bitmap frame = null;
         try {
-            frame = setupPreview.getBitmap(160, 90);
+            frame = previewView.getBitmap(160, 90);
         } catch (RuntimeException ignored) {
         }
         if (frame != null) {
@@ -253,6 +277,9 @@ public class MainActivity extends Activity {
         if (!setupOpen) {
             setupPanel.setVisibility(View.GONE);
         }
+        if (guides != null) {
+            guides.setOk(setupCheck.framing.state == SetupCheck.State.OK);
+        }
     }
 
     private void playChime() {
@@ -287,6 +314,36 @@ public class MainActivity extends Activity {
             setupCheck.setLight(22, 0.0);
         }
         renderSetup(System.currentTimeMillis());
+    }
+
+    /** Court alignment lines over the preview: far baseline, near baseline, centre. */
+    private static final class CourtGuides extends View {
+        private final android.graphics.Paint paint = new android.graphics.Paint();
+        private boolean ok;
+
+        CourtGuides(android.content.Context context) {
+            super(context);
+            paint.setStrokeWidth(3f);
+            paint.setColor(0x66FFFFFF);
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+        }
+
+        void setOk(boolean ok) {
+            this.ok = ok;
+            paint.setColor(ok ? 0xCCB6FF00 : 0x66FFFFFF);
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            // The far baseline should sit about a third down, the near one at
+            // the bottom, with the centre line between the sidelines.
+            canvas.drawLine(0, h * 0.34f, w, h * 0.34f, paint);
+            canvas.drawLine(0, h * 0.88f, w, h * 0.88f, paint);
+            canvas.drawLine(w / 2f, h * 0.34f, w / 2f, h * 0.88f, paint);
+        }
     }
 
     private void refreshRecents() {
@@ -506,15 +563,69 @@ public class MainActivity extends Activity {
         previewParams.gravity = Gravity.CENTER;
         filming.addView(previewView, previewParams);
 
+        guides = new CourtGuides(this);
+        filming.addView(guides, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         filmStatus = new TextView(this);
         filmStatus.setTextColor(TEXT);
         filmStatus.setTextSize(14f);
         filmStatus.setPadding(dp(20), dp(16), dp(20), 0);
         // Readable over a bright court as well as a dark one.
         filmStatus.setShadowLayer(6f, 0f, 2f, 0xE6000000);
-        filming.addView(filmStatus, new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams filmStatusParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP));
+                Gravity.TOP);
+        // The elapsed clock sits top right, so the line of text stops short of it.
+        filmStatusParams.rightMargin = dp(84);
+        filming.addView(filmStatus, filmStatusParams);
+
+        filmElapsed = new TextView(this);
+        filmElapsed.setTextSize(16f);
+        filmElapsed.setTextColor(TEXT);
+        filmElapsed.setShadowLayer(6f, 0f, 2f, 0xE6000000);
+        filmElapsed.setVisibility(View.GONE);
+        FrameLayout.LayoutParams elapsedParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.END);
+        elapsedParams.setMargins(0, dp(16), dp(20), 0);
+        filming.addView(filmElapsed, elapsedParams);
+
+        countdownText = new TextView(this);
+        countdownText.setTextSize(96f);
+        countdownText.setTextColor(ACCENT);
+        countdownText.setShadowLayer(10f, 0f, 3f, 0xE6000000);
+        countdownText.setVisibility(View.GONE);
+        filming.addView(countdownText, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER));
+
+        countdownRow = new LinearLayout(this);
+        countdownRow.setOrientation(LinearLayout.HORIZONTAL);
+        countdownRow.setVisibility(View.GONE);
+        String[] labels = {"No countdown", "3 s", "5 s", "10 s"};
+        final int[] values = {0, 3, 5, 10};
+        for (int i = 0; i < labels.length; i++) {
+            final int seconds = values[i];
+            Button chip = new Button(this);
+            chip.setText(labels[i]);
+            chip.setTextSize(12f);
+            chip.setAllCaps(false);
+            chip.setTextColor(TEXT);
+            chip.setBackground(rounded(0xCC1B211D, 18));
+            chip.setPadding(dp(10), 0, dp(10), 0);
+            chip.setOnClickListener(v -> setCountdown(seconds));
+            LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+            chipParams.rightMargin = dp(8);
+            countdownRow.addView(chip, chipParams);
+            countdownChips.add(chip);
+        }
+        FrameLayout.LayoutParams countdownParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        countdownParams.setMargins(0, 0, 0, dp(96));
+        filming.addView(countdownRow, countdownParams);
 
         stopButton = new Button(this);
         stopButton.setText("Stop");
@@ -528,12 +639,7 @@ public class MainActivity extends Activity {
         stopParams.bottomMargin = dp(24);
         filming.addView(stopButton, stopParams);
 
-        // ---- live preview and the setup check
-        FrameLayout setupBox = new FrameLayout(this);
-        setupPreview = new AutoFitTextureView(this);
-        setupBox.addView(setupPreview, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
+        // ---- the setup check lives over the standby preview
         setupPanel = new LinearLayout(this);
         setupPanel.setOrientation(LinearLayout.VERTICAL);
         setupPanel.setBackground(rounded(0xCC0B0F0D, 16));
@@ -554,10 +660,10 @@ public class MainActivity extends Activity {
             setupPanel.addView(row);
         }
         FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        panelParams.gravity = Gravity.BOTTOM;
-        panelParams.setMargins(dp(8), 0, dp(8), dp(8));
-        setupBox.addView(setupPanel, panelParams);
+                dp(300), ViewGroup.LayoutParams.WRAP_CONTENT);
+        panelParams.gravity = Gravity.TOP | Gravity.START;
+        panelParams.setMargins(dp(12), dp(12), 0, 0);
+        filming.addView(setupPanel, panelParams);
 
         setupPill = new TextView(this);
         setupPill.setTextSize(12f);
@@ -575,12 +681,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         pillParams.gravity = Gravity.TOP | Gravity.END;
         pillParams.setMargins(0, dp(10), dp(10), 0);
-        setupBox.addView(setupPill, pillParams);
-
-        LinearLayout.LayoutParams boxParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.4f);
-        boxParams.bottomMargin = dp(10);
-        root.addView(setupBox, boxParams);
+        filming.addView(setupPill, pillParams);
 
         recordButton = new Button(this);
         recordButton.setText("Record");
@@ -655,6 +756,9 @@ public class MainActivity extends Activity {
         if (openingCamera) {
             return;
         }
+        if (standby) {
+            stopSetupPreview();
+        }
         if (recorder != null && recorder.isRecording()) {
             stopRecording();
             return;
@@ -698,6 +802,34 @@ public class MainActivity extends Activity {
     private void startRecording() {
         //noinspection ResultOfMethodCallIgnored
         workDir.mkdirs();
+        // Record no longer starts anything: it opens the standby preview so he
+        // can frame the court and see the setup check before deciding to film.
+        enterLandscape();
+        standby = true;
+        countingDown = false;
+        recordStartedAt = 0;
+        currentRecording = null;
+        filmElapsed.setVisibility(View.GONE);
+        filmElapsed.setText("0:00");
+        countdownRow.setVisibility(View.VISIBLE);
+        setupPanel.setVisibility(View.VISIBLE);
+        setupPill.setVisibility(View.GONE);
+        setupOpen = true;
+        stopButton.setText("Start recording");
+        stopButton.setEnabled(true);
+        // The panel and the guides carry the guidance here; the status line
+        // would sit on top of them.
+        filmStatus.setVisibility(View.GONE);
+        say("Frame the court, then start. The setup check runs while you wait.");
+        setCountdown(countdownSeconds);
+        startSetupPreview();
+    }
+
+    /** He tapped Start: count down if he asked for one, then film. */
+    private void beginRecording() {
+        if (countingDown) {
+            return;
+        }
         long free = freeBytes();
         if (free < MIN_FREE_BYTES) {
             say("Not enough free space to record: "
@@ -707,19 +839,88 @@ public class MainActivity extends Activity {
         if (free < COMFORTABLE_FREE_BYTES) {
             long minutes = (long) (free / BYTES_PER_SECOND / 60);
             toast("Only " + (free / (1024L * 1024 * 1024)) + " GB free: about "
-                    + minutes + " minutes of 1080p");
+                    + minutes + " minutes of 4K");
         }
-        // One camera: the setup preview has to let go before the recorder opens.
+        if (countdownSeconds <= 0) {
+            reallyStart();
+            return;
+        }
+        countingDown = true;
+        stopButton.setText("Cancel");
+        countdownRow.setVisibility(View.GONE);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        countdownText.setVisibility(View.VISIBLE);
+        final int[] left = {countdownSeconds};
+        countdownText.setText(String.valueOf(left[0]));
+        final Handler h = new Handler(Looper.getMainLooper());
+        final Runnable[] tick = new Runnable[1];
+        tick[0] = () -> {
+            if (!countingDown) {
+                return;
+            }
+            left[0]--;
+            if (left[0] > 0) {
+                countdownText.setText(String.valueOf(left[0]));
+                beep(false);
+                h.postDelayed(tick[0], 1000);
+            } else {
+                countdownText.setVisibility(View.GONE);
+                countingDown = false;
+                beep(true);
+                reallyStart();
+            }
+        };
+        beep(false);
+        h.postDelayed(tick[0], 1000);
+    }
+
+    private void cancelCountdown() {
+        countingDown = false;
+        countdownText.setVisibility(View.GONE);
+        countdownRow.setVisibility(View.VISIBLE);
+        stopButton.setText("Start recording");
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        say("Countdown cancelled.");
+    }
+
+    /** The camera hands over from preview to recorder, then the file starts. */
+    private void reallyStart() {
         stopSetupPreview();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         currentRecording = new File(workDir, "match-" + stamp() + ".mp4");
-        // Filming is landscape: turn the screen first so what he frames, the
-        // preview, and the saved file all share one frame.
-        enterLandscape();
-        say("Opening the camera…");
+        standby = false;
+        countdownRow.setVisibility(View.GONE);
+        setupPanel.setVisibility(View.GONE);
+        guides.setVisibility(View.GONE);
+        filmElapsed.setVisibility(View.VISIBLE);
+        filmStatus.setVisibility(View.VISIBLE);
+        stopButton.setText("Stop");
+        say("Starting…");
         openingCamera = true;
         ui.removeCallbacks(openCameraTask);
-        ui.postDelayed(openCameraTask, LANDSCAPE_SETTLE_MS);
+        ui.postDelayed(openCameraTask, 0);
+    }
+
+    private void beep(boolean last) {
+        try {
+            if (chime == null) {
+                chime = new ToneGenerator(AudioManager.STREAM_MUSIC, 80);
+            }
+            chime.startTone(last ? ToneGenerator.TONE_PROP_ACK : ToneGenerator.TONE_PROP_BEEP,
+                    last ? 180 : 90);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void setCountdown(int seconds) {
+        countdownSeconds = seconds;
+        for (int i = 0; i < countdownChips.size(); i++) {
+            Button chip = countdownChips.get(i);
+            boolean on = (i == 0 && seconds == 0) || (i == 1 && seconds == 3)
+                    || (i == 2 && seconds == 5) || (i == 3 && seconds == 10);
+            chip.setBackground(rounded(on ? ACCENT : 0xCC1B211D, 18));
+            chip.setTextColor(on ? Color.BLACK : TEXT);
+        }
     }
 
     private void openCamera() {
@@ -738,6 +939,9 @@ public class MainActivity extends Activity {
                 }
                 openingCamera = false;
                 stopButton.setText("Stop");
+                recordStartedAt = System.currentTimeMillis();
+                elapsedHandler.removeCallbacks(elapsedTick);
+                elapsedHandler.post(elapsedTick);
                 say("Recording. Prop the phone at the side of the court, whole court in frame.");
             }
 
@@ -785,6 +989,10 @@ public class MainActivity extends Activity {
 
     private void afterRecordingClosed() {
         closing = false;
+        recordStartedAt = 0;
+        elapsedHandler.removeCallbacks(elapsedTick);
+        filmElapsed.setVisibility(View.GONE);
+        guides.setVisibility(View.VISIBLE);
         stopButton.setEnabled(true);
         leaveLandscape();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -932,6 +1140,9 @@ public class MainActivity extends Activity {
 
     /** Hand rotation back to the phone once filming is over. */
     private void leaveLandscape() {
+        standby = false;
+        countingDown = false;
+        stopSetupPreview();
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         filmingLayer.setVisibility(View.GONE);
         normalLayer.setVisibility(View.VISIBLE);
@@ -947,6 +1158,14 @@ public class MainActivity extends Activity {
 
     /** Stop, or cancel a recording that has not opened the camera yet. */
     private void onStopClicked() {
+        if (standby) {
+            if (countingDown) {
+                cancelCountdown();
+            } else {
+                beginRecording();
+            }
+            return;
+        }
         if (openingCamera) {
             cancelOpening();
             return;
