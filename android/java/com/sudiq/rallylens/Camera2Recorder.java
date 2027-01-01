@@ -51,6 +51,14 @@ public final class Camera2Recorder {
     private MediaRecorder recorder;
     private Surface previewSurface;
     private Surface recorderSurface;
+    private volatile long previewFrames;
+    private volatile boolean previewOnly;
+    private volatile int recordingFps = 30;
+    private volatile String formatNote = "";
+    private volatile CameraCaptureSession previewSession;
+    private volatile int bestWidth;
+    private volatile int bestHeight;
+    private volatile int bestFps;
     private Size videoSize = new Size(1920, 1080);
     private Size previewSize = new Size(1280, 720);
     private int sensorOrientation;
@@ -71,6 +79,63 @@ public final class Camera2Recorder {
         this.activity = activity;
         this.textureView = textureView;
         this.listener = listener;
+    }
+
+    /** Frames the preview has delivered since the camera opened. */
+    public long previewFrames() {
+        return previewFrames;
+    }
+
+    public int videoWidth() {
+        return videoSize.getWidth();
+    }
+
+    public int videoHeight() {
+        return videoSize.getHeight();
+    }
+
+    public int requestedFps() {
+        return 30;
+    }
+
+    /** The largest recording size this camera offers, and the fastest it holds. */
+    public int bestWidth() {
+        return bestWidth;
+    }
+
+    public int bestHeight() {
+        return bestHeight;
+    }
+
+    public int bestFps() {
+        return bestFps;
+    }
+
+    private void recordBest(StreamConfigurationMap map, Size[] recordSizes) {
+        if (recordSizes == null) {
+            return;
+        }
+        Size best = null;
+        for (Size s : recordSizes) {
+            if (Math.abs((double) s.getWidth() / s.getHeight() - 16.0 / 9.0) > 0.02) {
+                continue;
+            }
+            if (best == null || s.getWidth() * s.getHeight() > best.getWidth() * best.getHeight()) {
+                best = s;
+            }
+        }
+        if (best == null) {
+            return;
+        }
+        bestWidth = best.getWidth();
+        bestHeight = best.getHeight();
+        long minDuration = map.getOutputMinFrameDuration(MediaRecorder.class, best);
+        bestFps = minDuration > 0 ? (int) Math.round(1_000_000_000.0 / minDuration) : 30;
+        // Some devices report a rate the encoder will not hold; 60 is the
+        // useful ceiling and anything above it is not worth claiming.
+        if (bestFps > 60) {
+            bestFps = 60;
+        }
     }
 
     public boolean isRecording() {
@@ -103,6 +168,7 @@ public final class Camera2Recorder {
 
             @Override
             public void onSurfaceTextureUpdated(SurfaceTexture surface) {
+                previewFrames++;
             }
         });
         if (textureView.isAvailable()) {
@@ -134,7 +200,19 @@ public final class Camera2Recorder {
             sensorOrientation = so == null ? 90 : so;
             StreamConfigurationMap map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             if (map != null) {
-                videoSize = CameraSizes.chooseVideoSize(map.getOutputSizes(MediaRecorder.class));
+                Size[] recordSizes = map.getOutputSizes(MediaRecorder.class);
+                recordBest(map, recordSizes);
+                final StreamConfigurationMap configuration = map;
+                CameraSizes.Recording chosen = CameraSizes.chooseRecording(recordSizes,
+                        (size, fps) -> {
+                            long min = configuration.getOutputMinFrameDuration(
+                                    MediaRecorder.class, size);
+                            // No answer means the camera will not say; let the
+                            // recorder try rather than refuse the rung.
+                            return min <= 0 || 1_000_000_000L / min >= fps * 0.9;
+                        });
+                videoSize = chosen.size;
+                recordingFps = chosen.fps;
                 previewSize = CameraSizes.choosePreviewSize(
                         map.getOutputSizes(SurfaceTexture.class), videoSize);
             }
@@ -177,6 +255,10 @@ public final class Camera2Recorder {
         if (stopped) {
             return;
         }
+        if (previewOnly) {
+            preparePreviewSession();
+            return;
+        }
         try {
             File out = pendingOutput;
             recorder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -186,15 +268,33 @@ public final class Camera2Recorder {
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
             recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
             recorder.setVideoSize(videoSize.getWidth(), videoSize.getHeight());
-            recorder.setVideoFrameRate(30);
-            recorder.setVideoEncodingBitRate(10_000_000);
+            recorder.setVideoFrameRate(recordingFps);
+            // Enough bits for the pixels and the rate: 1080p30 keeps its 10 Mbps,
+            // 4K60 gets room instead of turning the ball into mush.
+            long bitrate = (long) ((double) videoSize.getWidth() * videoSize.getHeight()
+                    * recordingFps * 0.10);
+            recorder.setVideoEncodingBitRate((int) Math.max(8_000_000L,
+                    Math.min(70_000_000L, bitrate)));
+            formatNote = videoSize.getWidth() + "x" + videoSize.getHeight()
+                    + "@" + recordingFps;
             recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
             recorder.setAudioSamplingRate(48000);
             recorder.setAudioChannels(1);
             recorder.setAudioEncodingBitRate(96_000);
             recorder.setOrientationHint(orientationHint());
             recorder.setOutputFile(out.getAbsolutePath());
-            recorder.prepare();
+            try {
+                recorder.prepare();
+            } catch (RuntimeException e) {
+                // The camera said it could hold 4K60 but the encoder disagreed.
+                // Step down rather than lose the recording.
+                releaseRecorder();
+                videoSize = new Size(1920, 1080);
+                recordingFps = 30;
+                previewSize = videoSize;
+                prepareRecorder();
+                return;
+            }
 
             SurfaceTexture st = textureView.getSurfaceTexture();
             if (st == null) {
@@ -246,6 +346,103 @@ public final class Camera2Recorder {
             }, handler);
         } catch (CameraAccessException | IOException | RuntimeException e) {
             fail("Recorder setup failed: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Opens the camera for the record screen's setup check: a live preview with
+     * no recording behind it. Closing it gives the camera back immediately, so
+     * nothing holds it while he is elsewhere in the app.
+     */
+    public void openPreview() {
+        previewOnly = true;
+        recording = false;
+        stopped = false;
+        textureView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+                open(null);
+            }
+
+            @Override
+            public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+                configureTransform();
+            }
+
+            @Override
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(SurfaceTexture surface) {
+                previewFrames++;
+            }
+        });
+        if (textureView.isAvailable()) {
+            open(null);
+        }
+    }
+
+    public void closePreview() {
+        previewOnly = false;
+        // stop() tears the session, the device and the camera thread down, which
+        // is what gives the camera back to the rest of the phone.
+        stop();
+    }
+
+    /** The format that will actually be recorded, once the camera has opened. */
+    public String formatNote() {
+        return formatNote;
+    }
+
+    private void preparePreviewSession() {
+        try {
+            SurfaceTexture st = textureView.getSurfaceTexture();
+            if (st == null) {
+                fail("Preview surface went away");
+                return;
+            }
+            st.setDefaultBufferSize(previewSize.getWidth(), previewSize.getHeight());
+            applyAspect();
+            previewSurface = new Surface(st);
+            List<Surface> surfaces = new ArrayList<>();
+            surfaces.add(previewSurface);
+            device.createCaptureSession(surfaces, new CameraCaptureSession.StateCallback() {
+                @Override
+                public void onConfigured(CameraCaptureSession configured) {
+                    if (stopped) {
+                        try {
+                            configured.close();
+                        } catch (RuntimeException ignored) {
+                        }
+                        return;
+                    }
+                    previewSession = configured;
+                    try {
+                        CaptureRequest.Builder builder =
+                                device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                        builder.addTarget(previewSurface);
+                        builder.set(CaptureRequest.CONTROL_AF_MODE,
+                                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+                        builder.set(CaptureRequest.CONTROL_AE_MODE,
+                                CaptureRequest.CONTROL_AE_MODE_ON);
+                        configured.setRepeatingRequest(builder.build(), null, handler);
+                        configureTransform();
+                        formatNote = videoSize.getWidth() + "x" + videoSize.getHeight()
+                                + "@" + recordingFps + " (preview)";
+                    } catch (CameraAccessException | RuntimeException e) {
+                        fail("Could not open the preview: " + e.getMessage());
+                    }
+                }
+
+                @Override
+                public void onConfigureFailed(CameraCaptureSession configured) {
+                    fail("Camera would not configure a preview session");
+                }
+            }, handler);
+        } catch (CameraAccessException | RuntimeException e) {
+            fail("Preview setup failed: " + e.getMessage());
         }
     }
 
