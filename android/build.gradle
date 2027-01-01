@@ -1,0 +1,55 @@
+plugins { id 'com.android.application' version '8.1.4' }
+
+android {
+    namespace 'com.sudiq.rallylens'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.sudiq.rallylens'
+        minSdk 26
+        targetSdk 34
+        versionCode 11
+        versionName '0.4.0'
+    }
+
+    // The sources stay where build.sh keeps them; nothing moves.
+    sourceSets {
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            java.srcDirs = ['java']
+            res.srcDirs = ['res']
+        }
+    }
+
+    signingConfigs {
+        release {
+            storeFile file(System.getenv('RALLYLENS_KEYSTORE') ?: '/workspace/keystore/rallylens.jks')
+            storePassword System.getenv('RALLYLENS_STOREPASS')
+            keyAlias 'rallylens'
+            keyPassword System.getenv('RALLYLENS_STOREPASS')
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    lint { abortOnError false }
+
+    defaultConfig {
+        // The Pixel 11 Pro is arm64; shipping the other three ABIs would add
+        // about 56 MB of ML Kit native libraries for no one.
+        ndk { abiFilters 'arm64-v8a' }
+    }
+}
+
+dependencies {
+    implementation 'com.google.mlkit:pose-detection:18.0.0-beta5'
+}
