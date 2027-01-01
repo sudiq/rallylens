@@ -4,6 +4,15 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# This tree carries the pose detector, which needs the ML Kit dependency to
+# compile and to run. Gradle is the build that bundles it; this script would
+# produce an APK with the switch but no model behind it.
+if [ -f java/com/sudiq/rallylens/PoseScanner.java ]; then
+  echo "This tree needs Gradle: RALLYLENS_STOREPASS=... gradle assembleRelease" >&2
+  echo "build.sh is kept for the plain line without the pose dependency." >&2
+  exit 2
+fi
+
 : "${ANDROID_HOME:=/tmp/toolchain/sdk}"
 : "${JAVA_HOME:=$(ls -d /tmp/toolchain/dl/jdk-17* | head -1)}"
 BT="$ANDROID_HOME/build-tools/34.0.0"
@@ -50,7 +59,7 @@ PYM
 "$BT/aapt2" link -o build/unsigned.apk -I "$PLATFORM" \
     --manifest build/AndroidManifest.xml -R build/res.zip \
     --java build/gen --min-sdk-version 26 --target-sdk-version 34 \
-    --version-code 15 --version-name 0.4.2 --auto-add-overlay
+    --version-code 21 --version-name 0.4.4 --auto-add-overlay
 
 echo "[3/8] javac"
 find java build/gen -name '*.java' > build/sources.txt
