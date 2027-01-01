@@ -25,6 +25,10 @@ final class SessionState {
         final List<double[]> spans = new ArrayList<>();
         final List<Integer> hits = new ArrayList<>();
         final List<String> clips = new ArrayList<>();
+        /** Impact times in seconds: the timeline's ticks and the seek targets. */
+        final List<Double> hitTimes = new ArrayList<>();
+        /** The sound trace at 1 Hz, enough to draw the strip without a re-read. */
+        final List<Float> trace = new ArrayList<>();
         int minHits;
         int minLengthS;
         int sortMode;
@@ -87,6 +91,18 @@ final class SessionState {
                     saved.clips.add(clips.optString(i));
                 }
             }
+            JSONArray hitTimes = root.optJSONArray("hitTimes");
+            if (hitTimes != null) {
+                for (int i = 0; i < hitTimes.length(); i++) {
+                    saved.hitTimes.add(hitTimes.optDouble(i, 0));
+                }
+            }
+            JSONArray trace = root.optJSONArray("trace");
+            if (trace != null) {
+                for (int i = 0; i < trace.length(); i++) {
+                    saved.trace.add((float) trace.optDouble(i, -60));
+                }
+            }
             saved.minHits = root.optInt("minHits", 0);
             saved.minLengthS = root.optInt("minLength", 0);
             saved.sortMode = root.optInt("sort", 0);
@@ -103,7 +119,8 @@ final class SessionState {
 
     static void save(File file, File source, List<TimelineView.Clip> suggestions,
                      List<Integer> hits, int minHits, int minLengthS, int sortMode,
-                     List<File> clips, double playhead, int rotation, boolean analysed) {
+                     List<File> clips, double playhead, int rotation, boolean analysed,
+                     List<Double> hitTimes, float[] loudnessDb) {
         if (file == null || source == null) {
             return;
         }
@@ -135,6 +152,20 @@ final class SessionState {
             }
             root.put("spans", spans);
             root.put("hits", hitCounts);
+            JSONArray hitArray = new JSONArray();
+            for (double t : hitTimes) {
+                hitArray.put(t);
+            }
+            root.put("hitTimes", hitArray);
+            JSONArray trace = new JSONArray();
+            if (loudnessDb != null && loudnessDb.length > 0) {
+                // One value per ten frames: the strip is a picture, not the data
+                // the detector works from, so 1 Hz is plenty.
+                for (int i = 0; i < loudnessDb.length; i += 10) {
+                    trace.put(Math.round(loudnessDb[i] * 10.0) / 10.0);
+                }
+            }
+            root.put("trace", trace);
             JSONArray clipNames = new JSONArray();
             for (File clip : clips) {
                 clipNames.put(clip.getName());
