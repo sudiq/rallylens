@@ -8,7 +8,7 @@ import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
-import android.widget.VideoView;
+import android.view.TextureView;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -50,10 +50,16 @@ public class EditorPlayheadTest {
         return (TimelineView) f.get(activity);
     }
 
-    private static VideoView videoOf(EditorActivity activity) throws Exception {
+    private static TextureView videoOf(EditorActivity activity) throws Exception {
         Field f = EditorActivity.class.getDeclaredField("video");
         f.setAccessible(true);
-        return (VideoView) f.get(activity);
+        return (TextureView) f.get(activity);
+    }
+
+    private static void playFrom(EditorActivity activity, int ms) throws Exception {
+        Field f = EditorActivity.class.getDeclaredField("testPositionMs");
+        f.setAccessible(true);
+        f.setInt(activity, ms);
     }
 
     private static void layout(EditorActivity activity, TimelineView timeline) {
@@ -82,13 +88,12 @@ public class EditorPlayheadTest {
     public void thePlayheadFollowsPlayback() throws Exception {
         EditorActivity activity = editor();
         TimelineView timeline = timelineOf(activity);
-        VideoView video = videoOf(activity);
+        playFrom(activity, 7000);
 
         Method toggle = EditorActivity.class.getDeclaredMethod("togglePlay");
         toggle.setAccessible(true);
         toggle.invoke(activity);
 
-        video.seekTo(7000);
         ShadowLooper.idleMainLooper();
 
         assertEquals("the playhead moves with the video", 7.0, timeline.playheadSeconds(), 0.2);
@@ -97,7 +102,7 @@ public class EditorPlayheadTest {
     @Test
     public void theVideoIsCentredInItsBox() throws Exception {
         EditorActivity activity = editor();
-        VideoView video = videoOf(activity);
+        TextureView video = videoOf(activity);
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) video.getLayoutParams();
         assertEquals("a portrait clip must not sit in a corner", android.view.Gravity.CENTER,
                 params.gravity);
