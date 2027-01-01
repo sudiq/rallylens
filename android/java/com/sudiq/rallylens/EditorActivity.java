@@ -256,10 +256,16 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         rotateButton.setAllCaps(false);
         rotateButton.setTextColor(TEXT);
         rotateButton.setBackground(rounded(0x99000000, 20));
+        rotateButton.setMinWidth(0);
+        rotateButton.setMinHeight(0);
+        rotateButton.setMinimumWidth(0);
+        rotateButton.setMinimumHeight(0);
+        rotateButton.setPadding(0, 0, 0, 0);
+        rotateButton.setGravity(Gravity.CENTER);
         rotateButton.setOnClickListener(v -> rotatePicture());
-        FrameLayout.LayoutParams rotParams = new FrameLayout.LayoutParams(dp(42), dp(42));
+        FrameLayout.LayoutParams rotParams = new FrameLayout.LayoutParams(dp(40), dp(40));
         rotParams.gravity = Gravity.TOP | Gravity.END;
-        rotParams.setMargins(0, dp(10), dp(10), 0);
+        rotParams.setMargins(0, dp(12), dp(12), 0);
         videoHolder.addView(rotateButton, rotParams);
 
         root.addView(videoHolder, new LinearLayout.LayoutParams(
@@ -1337,6 +1343,18 @@ private String sessionTitle() {
                         + "  \u00b7  " + m.group(4) + ":" + m.group(5);
             }
         }
+        java.util.regex.Matcher imported = java.util.regex.Pattern
+                .compile("import-(\\d{4})(\\d{2})(\\d{2})-(\\d{2})(\\d{2})").matcher(name);
+        if (imported.find()) {
+            String[] months = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+            int month = Integer.parseInt(imported.group(2));
+            if (month >= 1 && month <= 12) {
+                return "Imported  " + Integer.parseInt(imported.group(3)) + " "
+                        + months[month - 1] + "  \u00b7  "
+                        + imported.group(4) + ":" + imported.group(5);
+            }
+        }
         return name.endsWith(".mp4") ? name.substring(0, name.length() - 4) : name;
     }
 
@@ -1403,6 +1421,19 @@ private void updateChips() {
                 cutSeconds.add(0.0);
             }
         }
+        // The timeline defaults to one second until it is told the length.
+        float[] trace = new float[saved.trace.size() * 10];
+        for (int i = 0; i < saved.trace.size(); i++) {
+            float v = saved.trace.get(i);
+            for (int k = 0; k < 10; k++) {
+                int at = i * 10 + k;
+                if (at < trace.length) {
+                    trace[at] = v;
+                }
+            }
+        }
+        hitTimes = new ArrayList<>(saved.hitTimes);
+        timeline.setData(trace, hitTimes, durationS);
         updateSortLabels();
         syncVisible();
         saveButton.setEnabled(!cut.isEmpty());
@@ -1413,14 +1444,16 @@ private void updateChips() {
             updateInOut();
         }
         status.setText("Picked up where you stopped: " + suggestions.size()
-                + " suggested points, " + cut.size()
-                + (cut.size() == 1 ? " clip" : " clips") + ".");
+                + " suggested points" + (visibleSuggestions().size() == suggestions.size()
+                ? "" : " (" + visibleSuggestions().size() + " shown)")
+                + ", " + cut.size() + (cut.size() == 1 ? " clip" : " clips") + ".");
         return true;
     }
 
     private void saveReview(boolean analysed) {
         SessionState.save(stateFile, source, suggestions, suggestionHits,
-                minHits, minLengthS, sortMode, cut, currentPlayhead, userRotation, analysed);
+                minHits, minLengthS, sortMode, cut, currentPlayhead, userRotation, analysed,
+                hitTimes, loudness);
     }
 
 private void showMore() {
