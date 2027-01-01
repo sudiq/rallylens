@@ -118,6 +118,11 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     private boolean pictureRunning;
     private TextView titleView;
     private TextView durationBadge;
+    private TextView playOverlay;
+    private File stateFile;
+    private volatile boolean prepared;
+    /** Row stills stay off until the decoder contention question is settled. */
+    private static final boolean ROW_STILLS = false;
     private TextView chipFilter;
     private TextView chipSort;
     private TextView chipClips;
@@ -160,6 +165,10 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         }
         source = new File(path);
         setContentView(buildUi());
+        if (source != null) {
+            stateFile = SessionState.fileFor(
+                    new File(getExternalFilesDir(null), "rallylens"), source);
+        }
         loadMedia();
     }
 
@@ -217,6 +226,18 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         videoParams.gravity = Gravity.CENTER;
         videoHolder.addView(video, videoParams);
+
+        playOverlay = new TextView(this);
+        playOverlay.setText("\u25b6");
+        playOverlay.setTextSize(30f);
+        playOverlay.setTextColor(Color.WHITE);
+        playOverlay.setBackground(rounded(0x8C000000, 34));
+        playOverlay.setGravity(Gravity.CENTER);
+        playOverlay.setClickable(false);
+        FrameLayout.LayoutParams overlayParams = new FrameLayout.LayoutParams(dp(68), dp(68));
+        overlayParams.gravity = Gravity.CENTER;
+        videoHolder.addView(playOverlay, overlayParams);
+        videoHolder.setOnClickListener(v -> togglePlay());
 
         durationBadge = new TextView(this);
         durationBadge.setTextSize(11f);
@@ -520,6 +541,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
      */
     private void openPlayer(Surface surface) {
         releasePlayer();
+        prepared = false;
         try {
             player = new MediaPlayer();
             player.setSurface(surface);
@@ -528,6 +550,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                 // The player's own answer is wrong often enough on long files (a
                 // 30 minute recording came back as one second) that the file's
                 // metadata gets the final say.
+                prepared = true;
                 durationS = resolveDuration(mp.getDuration() / 1000.0, source);
                 applyVideoRotation(rotationOf(source) + userRotation);
                 if (durationS <= 0.5) {
@@ -537,12 +560,26 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                 timeline.setPlayhead(0);
                 updateInOut();
                 updateSummary();
-                loadAnalysis();
+                if (!restoreReview()) {
+                    loadAnalysis();
+                }
+            });
+            player.setOnErrorListener((mp, what, extra) -> {
+                prepared = false;
+                final String message = "The player could not open this video ("
+                        + what + "/" + extra + ")";
+                status.setText(message);
+                toast(message);
+                return true;
             });
             player.setOnCompletionListener(mp -> {
                 playing = false;
                 ui.removeCallbacks(followPlayback);
                 playButton.setText("Play");
+                if (playOverlay != null) {
+                    playOverlay.setText("\u25b6");
+                    playOverlay.setVisibility(View.VISIBLE);
+                }
                 currentPlayhead = durationS;
                 timeline.setPlayhead(currentPlayhead);
                 updateInOut();
@@ -681,6 +718,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                         suggestionHits.addAll(counts);
                         updateSuggestButton();
                         refreshResults();
+                        saveReview(true);
                         status.setText(suggestCopy.isEmpty()
                                 ? "No automatic suggestions: mark the rallies yourself."
                                 : suggestCopy.size() + " suggestions in grey. Tap the timeline, then Rally start and Rally end.");
@@ -817,17 +855,29 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     // ---------------------------------------------------------------- actions
 
     private void togglePlay() {
+        if (player == null || !prepared) {
+            toast("The video is still opening");
+            return;
+        }
         if (playing) {
             pausePlayer();
             playing = false;
             ui.removeCallbacks(followPlayback);
             playButton.setText("Play");
+            if (playOverlay != null) {
+                playOverlay.setText("\u25b6");
+                playOverlay.setVisibility(View.VISIBLE);
+            }
         } else {
             playUntil = -1;
             seekTo(currentPlayhead);
             startPlayer();
             playing = true;
             playButton.setText("Pause");
+            if (playOverlay != null) {
+                playOverlay.setText("\u2016");
+                playOverlay.setVisibility(View.GONE);
+            }
             ui.removeCallbacks(followPlayback);
             ui.post(followPlayback);
         }
@@ -1108,6 +1158,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         cutButton.setEnabled(true);
         saveButton.setEnabled(!cut.isEmpty());
         refreshResults();
+        saveReview(true);
         double bytes = 0;
         for (File f : cut) {
             bytes += f.length();
@@ -1326,6 +1377,52 @@ private void updateChips() {
         }
     }
 
+    private boolean restoreReview() {
+        SessionState.Saved saved = SessionState.load(stateFile, source);
+        if (!saved.usable()) {
+            return false;
+        }
+        suggestions.clear();
+        suggestionHits.clear();
+        for (int i = 0; i < saved.spans.size(); i++) {
+            double[] span = saved.spans.get(i);
+            suggestions.add(new TimelineView.Clip(span[0], span[1]));
+            suggestionHits.add(saved.hits.get(i));
+        }
+        minHits = saved.minHits;
+        minLengthS = saved.minLengthS;
+        sortMode = saved.sortMode;
+        userRotation = saved.rotation;
+        cut.clear();
+        cutSeconds.clear();
+        File dir = new File(getExternalFilesDir(null), "rallylens");
+        for (String name : saved.clips) {
+            File clip = new File(dir, name);
+            if (clip.exists()) {
+                cut.add(clip);
+                cutSeconds.add(0.0);
+            }
+        }
+        updateSortLabels();
+        syncVisible();
+        saveButton.setEnabled(!cut.isEmpty());
+        if (saved.playhead > 0) {
+            currentPlayhead = saved.playhead;
+            timeline.setPlayhead(currentPlayhead);
+            seekPlayerMs((int) (saved.playhead * 1000));
+            updateInOut();
+        }
+        status.setText("Picked up where you stopped: " + suggestions.size()
+                + " suggested points, " + cut.size()
+                + (cut.size() == 1 ? " clip" : " clips") + ".");
+        return true;
+    }
+
+    private void saveReview(boolean analysed) {
+        SessionState.save(stateFile, source, suggestions, suggestionHits,
+                minHits, minLengthS, sortMode, cut, currentPlayhead, userRotation, analysed);
+    }
+
 private void showMore() {
         if (morePanel == null) {
             return;
@@ -1419,6 +1516,7 @@ private void showFilterSheet() {
             sortMode = sort[0];
             updateSortLabels();
             syncVisible();
+            saveReview(true);
         });
 
         refresh.run();
@@ -1683,7 +1781,9 @@ private void shareExport(File file) {
             thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
             thumb.setBackground(rounded(CARD, 8));
             row.addView(thumb, new LinearLayout.LayoutParams(dp(44), dp(44)));
-            Thumbs.load(source, c.startS, thumb, dp(44));
+            if (ROW_STILLS) {
+                Thumbs.load(source, c.startS, thumb, dp(44));
+            }
 
             LinearLayout text = new LinearLayout(this);
             text.setOrientation(LinearLayout.VERTICAL);
@@ -1776,7 +1876,7 @@ private void shareExport(File file) {
 
     /** Plays just this stretch and stops at its end, so a suggestion costs seconds to check. */
     private void playSpan(final double start, final double end) {
-        if (player == null) {
+        if (player == null || !prepared) {
             toast("The video is still opening");
             return;
         }
@@ -1788,6 +1888,9 @@ private void shareExport(File file) {
             mp.setOnSeekCompleteListener(null);
             if (playing && playUntil > 0) {
                 startPlayer();
+                if (playOverlay != null) {
+                    playOverlay.setVisibility(View.GONE);
+                }
                 ui.removeCallbacks(followPlayback);
                 ui.post(followPlayback);
             }
@@ -1818,6 +1921,7 @@ private void shareExport(File file) {
             }
         }
         syncVisible();
+        saveReview(true);
         toast(suggestions.size() + " suggestions left");
     }
 
@@ -1884,6 +1988,7 @@ private void shareExport(File file) {
     }
 
     protected void onStop() {
+        saveReview(!suggestions.isEmpty());
         // Nothing should keep ticking once the screen is gone.
         playing = false;
         ui.removeCallbacks(followPlayback);
