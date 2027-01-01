@@ -99,6 +99,8 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     private Button sortButton;
     private Button filterButton;
     private Button clearButton;
+    /** True while a cut is running: everything that touches the clip lists waits. */
+    private volatile boolean cutting = false;
     private TextView clipTotal;
     private CheckBox poseSwitch;
     private volatile boolean poseCancelled = false;
@@ -586,11 +588,19 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                         hits.add(f * 0.01);
                     }
                     List<TimelineView.Clip> suggested = new ArrayList<>();
+                    // The number on the row is the impacts inside the clip he
+                    // actually gets: padding and the no-overlap clamp move the edges.
                     final List<Integer> counts = new ArrayList<>();
                     for (StrikeDetector.Rally rally : StrikeDetector.groupRallies(
                             strikes, 10f, durationS, new StrikeDetector.Config())) {
                         suggested.add(new TimelineView.Clip(rally.startS, rally.endS));
-                        counts.add(rally.strikes);
+                        int inside = 0;
+                        for (double hit : hits) {
+                            if (hit >= rally.startS && hit <= rally.endS) {
+                                inside++;
+                            }
+                        }
+                        counts.add(inside);
                     }
                     final List<Double> hitCopy = hits;
                     final List<TimelineView.Clip> suggestCopy = suggested;
@@ -746,6 +756,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
             ui.removeCallbacks(followPlayback);
             playButton.setText("Play");
         } else {
+            playUntil = -1;
             seekTo(currentPlayhead);
             startPlayer();
             playing = true;
@@ -927,6 +938,10 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         cutList(new ArrayList<>(clips), "rally");
     }
     private void cutSuggestions() {
+        if (cutting) {
+            toast("Still cutting the last lot");
+            return;
+        }
         List<Integer> visible = visibleSuggestions();
         if (visible.isEmpty()) {
             toast(suggestions.isEmpty() ? "No suggestions to cut" : "The filter hides all of them");
@@ -969,6 +984,10 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     }
 
     private void cutList(List<TimelineView.Clip> toCut, String noun) {
+        if (cutting) {
+            toast("Still cutting the last lot");
+            return;
+        }
         if (toCut.isEmpty()) {
             toast("Mark a rally first");
             return;
@@ -987,9 +1006,12 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                     .show();
             return;
         }
+        cutting = true;
         progress.setVisibility(View.VISIBLE);
         progress.setProgress(0);
         cutButton.setEnabled(false);
+        clearButton.setEnabled(false);
+        saveButton.setEnabled(false);
         cut.clear();
         cutSeconds.clear();
         results.removeAllViews();
@@ -1014,6 +1036,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     }
 
     private void showCut() {
+        cutting = false;
         progress.setVisibility(View.GONE);
         cutButton.setEnabled(true);
         saveButton.setEnabled(!cut.isEmpty());
@@ -1028,7 +1051,8 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     private List<Integer> visibleSuggestions() {
         List<Integer> order = new ArrayList<>();
         for (int i = 0; i < suggestions.size(); i++) {
-            if (minHits > 0 && hitsOf(i) < minHits) {
+            int hits = hitsOf(i);
+            if (minHits > 0 && (hits <= 0 || hits < minHits)) {
                 continue;
             }
             order.add(i);
@@ -1053,7 +1077,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     private void cycleSort() {
         sortMode = (sortMode + 1) % 3;
         updateSortLabels();
-        refreshResults();
+        syncVisible();
     }
 
     private void cycleFilter() {
@@ -1066,6 +1090,17 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         }
         minHits = steps[(at + 1) % steps.length];
         updateSortLabels();
+        syncVisible();
+    }
+
+    /** One place that keeps the list, the timeline and the buttons agreeing. */
+    private void syncVisible() {
+        List<TimelineView.Clip> shown = new ArrayList<>();
+        for (int index : visibleSuggestions()) {
+            shown.add(suggestions.get(index));
+        }
+        timeline.setSuggestions(shown);
+        updateSuggestButton();
         refreshResults();
     }
 
@@ -1112,6 +1147,10 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
 
     /** Deletes every cut clip in the app's folder. The recording is never touched. */
     private void clearClips() {
+        if (cutting) {
+            toast("Still cutting the last lot");
+            return;
+        }
         File dir = new File(getExternalFilesDir(null), "rallylens");
         File[] onDisk = dir.listFiles((d, name) -> name.endsWith(".mp4"));
         final int count = onDisk == null ? 0 : onDisk.length;
@@ -1147,6 +1186,9 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
             final int index = visible.get(pos);
             final TimelineView.Clip c = suggestions.get(index);
             int hits = hitsOf(index);
+            // Zero means the count is unknown (picture or body suggestions),
+            // not that there were no impacts.
+            boolean unknown = hits <= 0;
             // Two hits is a serve and a return at best: worth a look, not trust.
             boolean weak = hits > 0 && hits <= 2;
             LinearLayout row = new LinearLayout(this);
@@ -1154,7 +1196,8 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
             row.setGravity(Gravity.CENTER_VERTICAL);
             TextView label = new TextView(this);
             label.setText("Suggestion " + (index + 1) + "  ·  " + TimelineView.clock(c.endS - c.startS)
-                    + "  ·  " + (hits > 0 ? hits + (hits == 1 ? " hit" : " hits") : "body"));
+                    + "  ·  " + (unknown ? "impacts unknown"
+                    : hits + (hits == 1 ? " hit" : " hits")));
             label.setTextColor(weak ? MUTED : TEXT);
             label.setTextSize(13f);
             label.setGravity(Gravity.CENTER_VERTICAL);
@@ -1228,18 +1271,24 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     }
 
     /** Plays just this stretch and stops at its end, so a suggestion costs seconds to check. */
-    private void playSpan(double start, double end) {
+    private void playSpan(final double start, final double end) {
         if (player == null) {
             toast("The video is still opening");
             return;
         }
-        seekTo(start);
-        startPlayer();
         playing = true;
         playUntil = end;
         playButton.setText("Pause");
-        ui.removeCallbacks(followPlayback);
-        ui.post(followPlayback);
+        // Seeking is asynchronous: starting before it lands plays from the old position.
+        player.setOnSeekCompleteListener(mp -> {
+            mp.setOnSeekCompleteListener(null);
+            if (playing && playUntil > 0) {
+                startPlayer();
+                ui.removeCallbacks(followPlayback);
+                ui.post(followPlayback);
+            }
+        });
+        seekTo(start);
     }
 
     private void dropSuggestion(int index) {
