@@ -11,6 +11,8 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -72,6 +74,29 @@ public class MainActivity extends Activity {
     private Button stopButton;
 
     private Camera2Recorder recorder;
+
+    /** Off only in the JVM render harness, which has no camera to open. */
+    static boolean PREVIEW_ENABLED = true;
+
+    // ---- setup check on the record screen
+    private AutoFitTextureView setupPreview;
+    private Camera2Recorder previewRecorder;
+    private SetupCheck setupCheck;
+    private LinearLayout setupPanel;
+    private TextView setupPill;
+    private TextView[] setupRows;
+    private ToneGenerator chime;
+    private long lastFrames;
+    private long lastSampleAt;
+    private boolean setupOpen = true;
+    private final Handler setupHandler = new Handler(Looper.getMainLooper());
+    private final Runnable setupTick = new Runnable() {
+        @Override
+        public void run() {
+            sampleSetup();
+            setupHandler.postDelayed(this, 1000);
+        }
+    };
     private File currentRecording;
     private File workDir;
 
@@ -89,6 +114,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        startSetupPreview();
         refreshRecents();
     }
 
@@ -97,6 +123,172 @@ public class MainActivity extends Activity {
      * Android keeps app files out of the system picker. That is how a 30 minute
      * match became unreachable once its screen was closed.
      */
+        /** Opens the preview for the setup check, and the tick that reads it. */
+    private void startSetupPreview() {
+        if (!PREVIEW_ENABLED || previewRecorder != null || setupPreview == null
+                || recorder != null || openingCamera) {
+            return;
+        }
+        setupCheck = new SetupCheck();
+        lastFrames = 0;
+        lastSampleAt = System.currentTimeMillis();
+        previewRecorder = new Camera2Recorder(this, setupPreview, new Camera2Recorder.Listener() {
+            @Override
+            public void onRecordingStarted() {
+            }
+
+            @Override
+            public void onError(String message) {
+                say("Preview: " + message);
+            }
+        });
+        try {
+            previewRecorder.openPreview();
+        } catch (RuntimeException e) {
+            // No camera to check (a test harness, or the camera is busy): the
+            // panel keeps its checking rows rather than taking the screen down.
+            say("Setup check could not open the camera: " + e.getMessage());
+        }
+        setupHandler.removeCallbacks(setupTick);
+        setupHandler.post(setupTick);
+    }
+
+    /** Gives the camera back the moment the screen is not in front. */
+    private void stopSetupPreview() {
+        setupHandler.removeCallbacks(setupTick);
+        if (previewRecorder != null) {
+            previewRecorder.closePreview();
+            previewRecorder = null;
+        }
+    }
+
+    /** Once a second: what the camera is really doing, and what the frame looks like. */
+    private void sampleSetup() {
+        if (setupCheck == null || previewRecorder == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        long frames = previewRecorder.previewFrames();
+        double dt = (now - lastSampleAt) / 1000.0;
+        if (dt > 0.2) {
+            setupCheck.setRate((frames - lastFrames) / dt);
+            lastFrames = frames;
+            lastSampleAt = now;
+        }
+        setupCheck.setFormat(previewRecorder.videoWidth(), previewRecorder.videoHeight(),
+                previewRecorder.requestedFps(), previewRecorder.bestWidth(),
+                previewRecorder.bestHeight(), previewRecorder.bestFps());
+
+        Bitmap frame = null;
+        try {
+            frame = setupPreview.getBitmap(160, 90);
+        } catch (RuntimeException ignored) {
+        }
+        if (frame != null) {
+            measureFrame(frame);
+            frame.recycle();
+        }
+        renderSetup(now);
+    }
+
+    /** Light and court coverage from one small frame. Cheap on purpose. */
+    private void measureFrame(Bitmap frame) {
+        int w = frame.getWidth();
+        int h = frame.getHeight();
+        int[] pixels = new int[w * h];
+        frame.getPixels(pixels, 0, w, 0, 0, w, h);
+        double sum = 0;
+        int clipped = 0;
+        int court = 0;
+        int courtTop = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int c = pixels[y * w + x];
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                int luma = (int) (0.299 * r + 0.587 * g + 0.114 * b);
+                sum += luma;
+                if (luma > 248) {
+                    clipped++;
+                }
+                // Court surfaces are the blue and green of the paint, not the
+                // grey of a fence or the sky: blue or green clearly leading.
+                boolean painted = (b > r + 12 && b > g - 30) || (g > r + 10 && g > b - 20);
+                if (painted && luma > 40 && luma < 230) {
+                    court++;
+                    if (y < h / 2) {
+                        courtTop++;
+                    }
+                }
+            }
+        }
+        int total = w * h;
+        setupCheck.setLight(sum / total, clipped / (double) total);
+        setupCheck.setFraming(court / (double) total, courtTop > total * 0.02);
+    }
+
+    private void renderSetup(long now) {
+        SetupCheck.Row[] rows = {setupCheck.format, setupCheck.rate,
+                setupCheck.framing, setupCheck.light};
+        for (int i = 0; i < rows.length && i < setupRows.length; i++) {
+            SetupCheck.Row row = rows[i];
+            String mark = row.state == SetupCheck.State.OK ? "\u2713"
+                    : row.state == SetupCheck.State.FIX ? "\u2715" : "\u00b7";
+            String text = mark + "  " + row.label + "  \u00b7  " + row.detail;
+            if (row.state == SetupCheck.State.FIX && row.fix.length() > 0) {
+                text = text + "\n      " + row.fix;
+            }
+            setupRows[i].setText(text);
+            setupRows[i].setTextColor(row.state == SetupCheck.State.OK ? ACCENT
+                    : row.state == SetupCheck.State.FIX ? 0xFFFF8A65 : MUTED);
+        }
+        if (setupCheck.chimeDue(now)) {
+            playChime();
+            setupOpen = false;
+            setupPanel.setVisibility(View.GONE);
+            setupPill.setText("Setup ready  \u00b7  " + setupCheck.format.detail);
+            setupPill.setVisibility(View.VISIBLE);
+        }
+        if (!setupOpen) {
+            setupPanel.setVisibility(View.GONE);
+        }
+    }
+
+    private void playChime() {
+        try {
+            if (chime == null) {
+                chime = new ToneGenerator(AudioManager.STREAM_MUSIC, 80);
+            }
+            chime.startTone(ToneGenerator.TONE_PROP_BEEP, 120);
+            ui.postDelayed(() -> {
+                try {
+                    chime.startTone(ToneGenerator.TONE_PROP_ACK, 140);
+                } catch (RuntimeException ignored) {
+                }
+            }, 160);
+        } catch (RuntimeException ignored) {
+            // No tone generator is not worth a crash; the pill still appears.
+        }
+    }
+
+    /** Fills the panel for a render test: 0 checking, 1 all green, 2 with fixes. */
+    void fillSetupForTest(int state) {
+        setupCheck = new SetupCheck();
+        if (state == 1) {
+            setupCheck.setFormat(3840, 2160, 60, 3840, 2160, 60);
+            setupCheck.setRate(59);
+            setupCheck.setFraming(0.42, true);
+            setupCheck.setLight(120, 0.02);
+        } else if (state == 2) {
+            setupCheck.setFormat(1920, 1080, 30, 3840, 2160, 60);
+            setupCheck.setRate(28);
+            setupCheck.setFraming(0.12, false);
+            setupCheck.setLight(22, 0.0);
+        }
+        renderSetup(System.currentTimeMillis());
+    }
+
     private void refreshRecents() {
         if (recentBox == null || workDir == null) {
             return;
@@ -104,32 +296,154 @@ public class MainActivity extends Activity {
         recentBox.removeAllViews();
         File[] files = workDir.listFiles((dir, name) -> name.endsWith(".mp4"));
         if (files == null || files.length == 0) {
+            if (subtitleView != null) {
+                subtitleView.setText("Record a match, or pick one you already have. "
+                        + "The rallies are cut out on the phone.");
+            }
             return;
         }
         Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        if (subtitleView != null) {
+            subtitleView.setText(files.length + (files.length == 1
+                    ? " recording on this phone" : " recordings on this phone"));
+        }
         TextView head = new TextView(this);
-        head.setText("On this phone");
-        head.setTextSize(13f);
+        head.setText("ON THIS PHONE");
+        head.setTextSize(10f);
+        head.setLetterSpacing(0.14f);
         head.setTextColor(MUTED);
-        head.setPadding(0, dp(10), 0, dp(6));
+        head.setPadding(dp(2), dp(4), 0, dp(8));
         recentBox.addView(head);
-        int shown = Math.min(5, files.length);
+        int shown = Math.min(6, files.length);
         for (int i = 0; i < shown; i++) {
             final File f = files[i];
-            Button b = new Button(this);
-            b.setAllCaps(false);
-            b.setText(f.getName() + "  ·  " + megabytes(f.length()));
-            b.setTextColor(TEXT);
-            b.setTextSize(13f);
-            b.setBackground(rounded(CARD, 12));
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
-            p.topMargin = dp(4);
-            b.setLayoutParams(p);
-            b.setOnClickListener(v -> openEditor(f));
-            recentBox.addView(b);
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.HORIZONTAL);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setBackground(rounded(CARD, 16));
+            card.setPadding(dp(10), dp(10), dp(10), dp(10));
+            card.setOnClickListener(v -> openEditor(f));
+
+            ImageView thumb = new ImageView(this);
+            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            thumb.setBackground(rounded(0xFF0B0E12, 10));
+            card.addView(thumb, new LinearLayout.LayoutParams(dp(58), dp(58)));
+            Thumbs.load(f, 0, thumb, dp(58));
+
+            LinearLayout text = new LinearLayout(this);
+            text.setOrientation(LinearLayout.VERTICAL);
+            text.setPadding(dp(12), 0, dp(8), 0);
+            TextView name = new TextView(this);
+            name.setText(sessionLabel(f));
+            name.setTextSize(15f);
+            name.setTextColor(TEXT);
+            name.setTypeface(name.getTypeface(), android.graphics.Typeface.BOLD);
+            final TextView meta = new TextView(this);
+            meta.setText(sizeOf(f.length()));
+            meta.setTextSize(11f);
+            meta.setTextColor(MUTED);
+            meta.setPadding(0, dp(4), 0, 0);
+            text.addView(name);
+            text.addView(meta);
+            card.addView(text, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button review = new Button(this);
+            review.setText("Review");
+            review.setAllCaps(false);
+            review.setTextSize(12f);
+            review.setTextColor(Color.BLACK);
+            review.setBackground(rounded(ACCENT, 18));
+            review.setOnClickListener(v -> openEditor(f));
+            card.addView(review, new LinearLayout.LayoutParams(dp(84), dp(36)));
+
+            // Opening each file to read its length is real work on a 4K
+            // recording, so it happens off the UI thread and lands after.
+            new Thread(() -> {
+                String length = lengthOf(f);
+                ui.post(() -> meta.setText(length + "  \u00b7  " + sizeOf(f.length())));
+            }).start();
+
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            cp.bottomMargin = dp(8);
+            recentBox.addView(card, cp);
+
         }
+
+        LinearLayout tip = new LinearLayout(this);
+        tip.setOrientation(LinearLayout.VERTICAL);
+        tip.setBackground(rounded(0xFF12181A, 16));
+        tip.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView tipHead = new TextView(this);
+        tipHead.setText("FILMING TIP");
+        tipHead.setTextSize(10f);
+        tipHead.setLetterSpacing(0.14f);
+        tipHead.setTextColor(ACCENT);
+        TextView tipBody = new TextView(this);
+        tipBody.setText("30-60 seconds of clear forehands, backhands and serves, filmed from "
+                + "behind the baseline, unlocks the stroke split.");
+        tipBody.setTextSize(12f);
+        tipBody.setTextColor(MUTED);
+        tipBody.setPadding(0, dp(6), 0, 0);
+        tip.addView(tipHead);
+        tip.addView(tipBody);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tp.topMargin = dp(6);
+        recentBox.addView(tip, tp);
     }
+
+    /** "31 Dec · 12:04" out of a camera file name, or the name itself. */
+    private static String sessionLabel(File f) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("PXL_(\\d{4})(\\d{2})(\\d{2})_(\\d{2})(\\d{2})")
+                .matcher(f.getName());
+        if (m.find()) {
+            String[] months = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+            int month = Integer.parseInt(m.group(2));
+            if (month >= 1 && month <= 12) {
+                return Integer.parseInt(m.group(3)) + " " + months[month - 1]
+                        + "  \u00b7  " + m.group(4) + ":" + m.group(5);
+            }
+        }
+        String name = f.getName();
+        return name.endsWith(".mp4") ? name.substring(0, name.length() - 4) : name;
+    }
+
+    private static String sizeOf(long bytes) {
+        if (bytes >= 1024L * 1024L * 1024L) {
+            return String.format(java.util.Locale.UK, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+        }
+        if (bytes >= 1024L * 1024L) {
+            return String.format(java.util.Locale.UK, "%d MB", bytes / (1024L * 1024L));
+        }
+        return String.format(java.util.Locale.UK, "%d KB", Math.max(1, bytes / 1024L));
+    }
+
+    private static String lengthOf(File f) {
+        android.media.MediaMetadataRetriever retriever = new android.media.MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(f.getAbsolutePath());
+            String ms = retriever.extractMetadata(
+                    android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if (ms != null) {
+                long seconds = Long.parseLong(ms) / 1000L;
+                return String.format(java.util.Locale.UK, "%d:%02d",
+                        seconds / 60, seconds % 60);
+            }
+        } catch (RuntimeException ignored) {
+        } finally {
+            try {
+                retriever.release();
+            } catch (java.io.IOException | RuntimeException ignored) {
+            }
+        }
+        return "\u2014";
+    }
+
+
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -214,6 +528,60 @@ public class MainActivity extends Activity {
         stopParams.bottomMargin = dp(24);
         filming.addView(stopButton, stopParams);
 
+        // ---- live preview and the setup check
+        FrameLayout setupBox = new FrameLayout(this);
+        setupPreview = new AutoFitTextureView(this);
+        setupBox.addView(setupPreview, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        setupPanel = new LinearLayout(this);
+        setupPanel.setOrientation(LinearLayout.VERTICAL);
+        setupPanel.setBackground(rounded(0xCC0B0F0D, 16));
+        setupPanel.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView setupTitle = new TextView(this);
+        setupTitle.setText("SETUP CHECK");
+        setupTitle.setTextSize(10f);
+        setupTitle.setLetterSpacing(0.14f);
+        setupTitle.setTextColor(MUTED);
+        setupPanel.addView(setupTitle);
+        setupRows = new TextView[4];
+        for (int i = 0; i < setupRows.length; i++) {
+            TextView row = new TextView(this);
+            row.setTextSize(12f);
+            row.setTextColor(TEXT);
+            row.setPadding(0, dp(6), 0, 0);
+            setupRows[i] = row;
+            setupPanel.addView(row);
+        }
+        FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        panelParams.gravity = Gravity.BOTTOM;
+        panelParams.setMargins(dp(8), 0, dp(8), dp(8));
+        setupBox.addView(setupPanel, panelParams);
+
+        setupPill = new TextView(this);
+        setupPill.setTextSize(12f);
+        setupPill.setTextColor(Color.BLACK);
+        setupPill.setBackground(rounded(ACCENT, 16));
+        setupPill.setPadding(dp(12), dp(8), dp(12), dp(8));
+        setupPill.setVisibility(View.GONE);
+        setupPill.setOnClickListener(v -> {
+            setupOpen = true;
+            setupPill.setVisibility(View.GONE);
+            setupPanel.setVisibility(View.VISIBLE);
+            setupCheck.rearm();
+        });
+        FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillParams.gravity = Gravity.TOP | Gravity.END;
+        pillParams.setMargins(0, dp(10), dp(10), 0);
+        setupBox.addView(setupPill, pillParams);
+
+        LinearLayout.LayoutParams boxParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.4f);
+        boxParams.bottomMargin = dp(10);
+        root.addView(setupBox, boxParams);
+
         recordButton = new Button(this);
         recordButton.setText("Record");
         recordButton.setTextSize(18f);
@@ -237,6 +605,10 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
         importParams.topMargin = dp(10);
         root.addView(importButton, importParams);
+
+        // The list belongs under the buttons, not above them.
+        root.removeView(recentBox);
+        root.addView(recentBox, root.indexOfChild(importButton) + 1);
 
         statusView = new TextView(this);
         statusView.setPadding(0, dp(16), 0, dp(6));
@@ -337,6 +709,8 @@ public class MainActivity extends Activity {
             toast("Only " + (free / (1024L * 1024 * 1024)) + " GB free: about "
                     + minutes + " minutes of 1080p");
         }
+        // One camera: the setup preview has to let go before the recorder opens.
+        stopSetupPreview();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         currentRecording = new File(workDir, "match-" + stamp() + ".mp4");
         // Filming is landscape: turn the screen first so what he frames, the
@@ -631,6 +1005,13 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        // Never hold the camera while he is elsewhere in the app.
+        stopSetupPreview();
+        super.onPause();
+    }
+
+    @Override
     protected void onStop() {
         // Screen locked, a call arrived, or he switched apps: stop and keep the
         // recording instead of leaving an unfinished file behind.
@@ -646,6 +1027,11 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopSetupPreview();
+        if (chime != null) {
+            chime.release();
+            chime = null;
+        }
         if (recorder != null) {
             recorder.stop();
             recorder = null;
