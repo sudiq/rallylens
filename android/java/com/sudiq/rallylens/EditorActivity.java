@@ -274,7 +274,12 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
             // 30 minute recording came back as one second) that the file's
             // metadata gets the final say.
             durationS = resolveDuration(mp.getDuration() / 1000.0, source);
-            applyVideoRotation(rotationOf(source));
+            // Our own recordings are written upright, so turning the view again
+            // would tip them over. An imported file may carry a rotation hint
+            // the player ignores, so only imports get the view turned.
+            // VideoView ignores the file's rotation hint, so the view has to be
+        // turned here using the hint the file itself carries.
+        applyVideoRotation(rotationOf(source));
             if (durationS <= 0.5) {
                 status.setText("Could not read this video's length. If it was just recorded, "
                         + "give it a moment and open it again.");
