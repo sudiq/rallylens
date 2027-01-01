@@ -1639,7 +1639,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
             bytes += f.length();
         }
         File dir = new File(getExternalFilesDir(null), "rallylens");
-        File[] onDisk = dir.listFiles((d, name) -> name.endsWith(".mp4"));
+        File[] onDisk = cutFilesOnDisk(dir);
         int diskCount = onDisk == null ? 0 : onDisk.length;
         long diskBytes = 0;
         if (onDisk != null) {
@@ -1661,6 +1661,33 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         }
     }
 
+    /**
+     * A cut this app made. Recordings (match-) and imported copies (import-) are
+     * sources: they share the folder, so Clear must never touch them. Cuts are
+     * the only files the app names itself, and this prefix is how it knows.
+     */
+    static boolean isCut(String name) {
+        return name != null && name.startsWith("rally-") && name.endsWith(".mp4");
+    }
+
+    static File[] cutFilesOnDisk(File dir) {
+        return dir == null ? null : dir.listFiles((d, name) -> isCut(name));
+    }
+
+    /** Deletes the cut clips and nothing else. @return how many went. */
+    static int clearCuts(File dir) {
+        File[] onDisk = cutFilesOnDisk(dir);
+        int gone = 0;
+        if (onDisk != null) {
+            for (File f : onDisk) {
+                if (f.delete()) {
+                    gone++;
+                }
+            }
+        }
+        return gone;
+    }
+
     /** Deletes every cut clip in the app's folder. The recording is never touched. */
     private void clearClips() {
         if (cutting) {
@@ -1668,7 +1695,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
             return;
         }
         File dir = new File(getExternalFilesDir(null), "rallylens");
-        File[] onDisk = dir.listFiles((d, name) -> name.endsWith(".mp4"));
+        File[] onDisk = cutFilesOnDisk(dir);
         final int count = onDisk == null ? 0 : onDisk.length;
         if (count == 0) {
             toast("No clips to clear");
@@ -1686,12 +1713,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
                         toast("A cut is running, try again when it finishes");
                         return;
                     }
-                    if (onDisk != null) {
-                        for (File f : onDisk) {
-                            //noinspection ResultOfMethodCallIgnored
-                            f.delete();
-                        }
-                    }
+                    clearCuts(dir);
                     cut.clear();
                     cutSeconds.clear();
                     saveButton.setEnabled(false);
