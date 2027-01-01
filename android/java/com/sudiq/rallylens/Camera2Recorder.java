@@ -2,6 +2,7 @@ package com.sudiq.rallylens;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.pm.ActivityInfo;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
@@ -336,23 +337,54 @@ public final class Camera2Recorder {
         }
     }
 
-    private int orientationHint() {
-        int rotation = displayRotation();
-        int degrees = 0;
-        switch (rotation) {
-            case Surface.ROTATION_90:
+    /**
+     * The rotation to write into the file.
+     *
+     * This used to be computed from the live display rotation, which is read at
+     * the moment recording starts. The screen is being turned to landscape
+     * right then, so a read taken a beat early said "portrait" and wrote a 90
+     * degree hint onto frames that were already upright: the picture then plays
+     * on its side. The locked orientation is the stable answer.
+     */
+    static int hintFor(int sensorOrientation, int requestedOrientation, int liveRotation) {
+        int degrees;
+        switch (requestedOrientation) {
+            case ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE:
                 degrees = 90;
                 break;
-            case Surface.ROTATION_180:
-                degrees = 180;
-                break;
-            case Surface.ROTATION_270:
+            case ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE:
                 degrees = 270;
                 break;
-            default:
+            case ActivityInfo.SCREEN_ORIENTATION_PORTRAIT:
                 degrees = 0;
+                break;
+            case ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT:
+                degrees = 180;
+                break;
+            default:
+                degrees = rotationDegrees(liveRotation);
         }
         return (sensorOrientation - degrees + 360) % 360;
+    }
+
+    static int rotationDegrees(int rotation) {
+        switch (rotation) {
+            case Surface.ROTATION_90:
+                return 90;
+            case Surface.ROTATION_180:
+                return 180;
+            case Surface.ROTATION_270:
+                return 270;
+            default:
+                return 0;
+        }
+    }
+
+    private int orientationHint() {
+        int requested = activity == null
+                ? ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                : activity.getRequestedOrientation();
+        return hintFor(sensorOrientation, requested, displayRotation());
     }
 
     public void stop() {
