@@ -162,7 +162,11 @@ public final class ExportJoin {
                     }
                 }
 
-                long spanLengthUs = spanEndUs - base;
+                // The next span starts one frame past the last frame written,
+                // never on top of it: a range that ends exactly on a sample
+                // wrote that sample, and reusing its offset put two frames at
+                // the same timestamp across the join.
+                long spanLengthUs = (highestSource - base) + frameUs;
                 if (spanLengthUs <= 0) {
                     spanLengthUs = frameUs;
                 }
