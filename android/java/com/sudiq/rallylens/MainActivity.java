@@ -97,154 +97,39 @@ public class MainActivity extends Activity {
      * Android keeps app files out of the system picker. That is how a 30 minute
      * match became unreachable once its screen was closed.
      */
-        private void refreshRecents() {
+    private void refreshRecents() {
         if (recentBox == null || workDir == null) {
             return;
         }
         recentBox.removeAllViews();
         File[] files = workDir.listFiles((dir, name) -> name.endsWith(".mp4"));
         if (files == null || files.length == 0) {
-            if (subtitleView != null) {
-                subtitleView.setText("Record a match, or pick one you already have. "
-                        + "The rallies are cut out on the phone.");
-            }
             return;
         }
         Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-        if (subtitleView != null) {
-            subtitleView.setText(files.length + (files.length == 1
-                    ? " recording on this phone" : " recordings on this phone"));
-        }
         TextView head = new TextView(this);
-        head.setText("ON THIS PHONE");
-        head.setTextSize(10f);
-        head.setLetterSpacing(0.14f);
+        head.setText("On this phone");
+        head.setTextSize(13f);
         head.setTextColor(MUTED);
-        head.setPadding(dp(2), dp(4), 0, dp(8));
+        head.setPadding(0, dp(10), 0, dp(6));
         recentBox.addView(head);
-        int shown = Math.min(6, files.length);
+        int shown = Math.min(5, files.length);
         for (int i = 0; i < shown; i++) {
             final File f = files[i];
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.HORIZONTAL);
-            card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setBackground(rounded(CARD, 16));
-            card.setPadding(dp(10), dp(10), dp(10), dp(10));
-            card.setOnClickListener(v -> openEditor(f));
-
-            ImageView thumb = new ImageView(this);
-            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            thumb.setBackground(rounded(0xFF0B0E12, 10));
-            card.addView(thumb, new LinearLayout.LayoutParams(dp(58), dp(58)));
-            Thumbs.load(f, 0, thumb, dp(58));
-
-            LinearLayout text = new LinearLayout(this);
-            text.setOrientation(LinearLayout.VERTICAL);
-            text.setPadding(dp(12), 0, dp(8), 0);
-            TextView name = new TextView(this);
-            name.setText(sessionLabel(f));
-            name.setTextSize(15f);
-            name.setTextColor(TEXT);
-            name.setTypeface(name.getTypeface(), android.graphics.Typeface.BOLD);
-            final TextView meta = new TextView(this);
-            meta.setText(lengthOf(f) + "  \u00b7  " + sizeOf(f.length()));
-            meta.setTextSize(11f);
-            meta.setTextColor(MUTED);
-            meta.setPadding(0, dp(4), 0, 0);
-            text.addView(name);
-            text.addView(meta);
-            card.addView(text, new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            Button review = new Button(this);
-            review.setText("Review");
-            review.setAllCaps(false);
-            review.setTextSize(12f);
-            review.setTextColor(Color.BLACK);
-            review.setBackground(rounded(ACCENT, 18));
-            review.setOnClickListener(v -> openEditor(f));
-            card.addView(review, new LinearLayout.LayoutParams(dp(84), dp(36)));
-
-            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            cp.bottomMargin = dp(8);
-            recentBox.addView(card, cp);
-
+            Button b = new Button(this);
+            b.setAllCaps(false);
+            b.setText(f.getName() + "  ·  " + megabytes(f.length()));
+            b.setTextColor(TEXT);
+            b.setTextSize(13f);
+            b.setBackground(rounded(CARD, 12));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+            p.topMargin = dp(4);
+            b.setLayoutParams(p);
+            b.setOnClickListener(v -> openEditor(f));
+            recentBox.addView(b);
         }
-
-        LinearLayout tip = new LinearLayout(this);
-        tip.setOrientation(LinearLayout.VERTICAL);
-        tip.setBackground(rounded(0xFF12181A, 16));
-        tip.setPadding(dp(14), dp(12), dp(14), dp(12));
-        TextView tipHead = new TextView(this);
-        tipHead.setText("FILMING TIP");
-        tipHead.setTextSize(10f);
-        tipHead.setLetterSpacing(0.14f);
-        tipHead.setTextColor(ACCENT);
-        TextView tipBody = new TextView(this);
-        tipBody.setText("30-60 seconds of clear forehands, backhands and serves, filmed from "
-                + "behind the baseline, unlocks the stroke split.");
-        tipBody.setTextSize(12f);
-        tipBody.setTextColor(MUTED);
-        tipBody.setPadding(0, dp(6), 0, 0);
-        tip.addView(tipHead);
-        tip.addView(tipBody);
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tp.topMargin = dp(6);
-        recentBox.addView(tip, tp);
     }
-
-    /** "31 Dec · 12:04" out of a camera file name, or the name itself. */
-    private static String sessionLabel(File f) {
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("PXL_(\\d{4})(\\d{2})(\\d{2})_(\\d{2})(\\d{2})")
-                .matcher(f.getName());
-        if (m.find()) {
-            String[] months = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-            int month = Integer.parseInt(m.group(2));
-            if (month >= 1 && month <= 12) {
-                return Integer.parseInt(m.group(3)) + " " + months[month - 1]
-                        + "  \u00b7  " + m.group(4) + ":" + m.group(5);
-            }
-        }
-        String name = f.getName();
-        return name.endsWith(".mp4") ? name.substring(0, name.length() - 4) : name;
-    }
-
-    private static String sizeOf(long bytes) {
-        if (bytes >= 1024L * 1024L * 1024L) {
-            return String.format(java.util.Locale.UK, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0));
-        }
-        if (bytes >= 1024L * 1024L) {
-            return String.format(java.util.Locale.UK, "%d MB", bytes / (1024L * 1024L));
-        }
-        return String.format(java.util.Locale.UK, "%d KB", Math.max(1, bytes / 1024L));
-    }
-
-    private static String lengthOf(File f) {
-        android.media.MediaMetadataRetriever retriever = new android.media.MediaMetadataRetriever();
-        try {
-            retriever.setDataSource(f.getAbsolutePath());
-            String ms = retriever.extractMetadata(
-                    android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
-            if (ms != null) {
-                long seconds = Long.parseLong(ms) / 1000L;
-                return String.format(java.util.Locale.UK, "%d:%02d",
-                        seconds / 60, seconds % 60);
-            }
-        } catch (RuntimeException ignored) {
-        } finally {
-            try {
-                retriever.release();
-            } catch (java.io.IOException | RuntimeException ignored) {
-            }
-        }
-        return "\u2014";
-    }
-
-
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -352,10 +237,6 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
         importParams.topMargin = dp(10);
         root.addView(importButton, importParams);
-
-        // The list belongs under the buttons, not above them.
-        root.removeView(recentBox);
-        root.addView(recentBox, root.indexOfChild(importButton) + 1);
 
         statusView = new TextView(this);
         statusView.setPadding(0, dp(16), 0, dp(6));
