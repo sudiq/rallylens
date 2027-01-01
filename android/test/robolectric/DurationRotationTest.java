@@ -7,6 +7,7 @@ import android.content.pm.ActivityInfo;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
 
 /**
  * The length shown on the Mark the rallies screen and the turn applied to the
@@ -14,6 +15,7 @@ import org.robolectric.RobolectricTestRunner;
  * second and the picture lay on its side.
  */
 @RunWith(RobolectricTestRunner.class)
+@Config(sdk = 34, manifest = Config.NONE)
 public class DurationRotationTest {
 
     @Test
