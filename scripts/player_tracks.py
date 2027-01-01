@@ -96,7 +96,11 @@ class Track:
 
 def track_series(frames, cfg, mask=None):
     """Blobs and persistent tracks for a whole frame series."""
-    background = np.median(frames[:min(len(frames), 60)], axis=0)
+    # A median over the whole clip is the court itself: players move, so they do
+    # not survive the median. A window taken from the start would keep a player
+    # who happens to stand still in those frames.
+    step = max(1, len(frames) // 300)
+    background = np.median(frames[::step], axis=0)
     live = []
     per_frame = []
     for i, frame in enumerate(frames):
@@ -127,7 +131,12 @@ def track_series(frames, cfg, mask=None):
         confirmed = [t for t in live if t.age >= cfg.min_track_frames and t.misses == 0]
         per_frame.append({"frame": i, "cut": False,
                           "tracks": [t.to_dict() for t in confirmed]})
-        background = background * (1 - cfg.alpha) + frame * cfg.alpha
+        # Only quiet pixels learn. A player standing still must not melt into the
+        # background, or the tracker loses exactly the resting players the cues need.
+        quiet = np.abs(frame - background) <= cfg.threshold
+        background = np.where(quiet,
+                              background * (1 - cfg.alpha) + frame * cfg.alpha,
+                              background)
     return per_frame
 
 
