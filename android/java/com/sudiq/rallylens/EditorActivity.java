@@ -70,6 +70,8 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     /** Set when the sound pass is skipped: the decode stops at the next buffer. */
     private volatile boolean analysisCancelled = false;
     private float[] loudness;
+    /** Analysis has finished at least once for this recording. */
+    private boolean analysedOnce;
     private List<Double> hitTimes = new ArrayList<>();
 
     private TextureView video;
@@ -515,14 +517,24 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
         cut.clear();
         cutSeconds.clear();
         File dir = new File(getExternalFilesDir(null), "rallylens");
-        for (String name : saved.clips) {
-            File clip = new File(dir, name);
+        for (int i = 0; i < saved.clips.size(); i++) {
+            File clip = new File(dir, saved.clips.get(i));
             if (clip.exists()) {
                 cut.add(clip);
-                cutSeconds.add(0.0);
+                // The length it was cut to, so the list does not read 00:00.
+                cutSeconds.add(i < saved.clipSeconds.size() ? saved.clipSeconds.get(i) : 0.0);
             }
         }
+        // His own marks are his work: they come back with the suggestions.
+        clips.clear();
+        for (double[] span : saved.manual) {
+            clips.add(new TimelineView.Clip(span[0], span[1]));
+        }
+        timeline.setClips(clips);
+        pendingStart = saved.pendingStart;
+        updateInOut();
         reviewRestored = true;
+        analysedOnce = true;
         // The timeline defaults to one second until it is told the length, and
         // a restored session used to show "0:01 / 0:01" because of it.
         float[] trace = new float[saved.trace.size() * 10];
@@ -536,7 +548,14 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
             }
         }
         hitTimes = new ArrayList<>(saved.hitTimes);
+        // Without this the strip was redrawn from the state file but the field
+        // stayed null, so the next save wrote an empty trace and the reopen
+        // after that had no waveform at all.
+        loudness = trace;
         timeline.setData(trace, hitTimes, durationS);
+        // The player applied rotation before this ran, so the saved rotation is
+        // applied again here, now that it is known.
+        applyVideoRotation(rotationOf(source) + userRotation);
         updateSortLabels();
         syncVisible();
         saveButton.setEnabled(!cut.isEmpty());
@@ -555,9 +574,12 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
 
     /** Writes the review down so it survives leaving the screen or the app. */
     private void saveReview(boolean analysed) {
+        if (analysed) {
+            analysedOnce = true;
+        }
         SessionState.save(stateFile, source, suggestions, suggestionHits,
-                minHits, minLengthS, sortMode, cut, currentPlayhead, userRotation, analysed,
-                hitTimes, loudness);
+                minHits, minLengthS, sortMode, cut, currentPlayhead, userRotation,
+                analysed || analysedOnce, hitTimes, loudness, clips, pendingStart, cutSeconds);
     }
 
     private void showMore() {
@@ -1954,7 +1976,7 @@ public class EditorActivity extends Activity implements TimelineView.Listener {
     }
 
     protected void onStop() {
-        saveReview(!suggestions.isEmpty());
+        saveReview(analysedOnce);
         // Nothing should keep ticking once the screen is gone.
         playing = false;
         ui.removeCallbacks(followPlayback);
