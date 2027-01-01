@@ -59,7 +59,7 @@ PYM
 "$BT/aapt2" link -o build/unsigned.apk -I "$PLATFORM" \
     --manifest build/AndroidManifest.xml -R build/res.zip \
     --java build/gen --min-sdk-version 26 --target-sdk-version 34 \
-    --version-code 23 --version-name 0.4.5 --auto-add-overlay
+    --version-code 24 --version-name 0.4.6 --auto-add-overlay
 
 echo "[3/8] javac"
 find java build/gen -name '*.java' > build/sources.txt
